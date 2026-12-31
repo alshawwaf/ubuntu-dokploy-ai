@@ -1599,6 +1599,22 @@ elif ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx dokploy-traefik; t
   docker start dokploy-traefik >/dev/null 2>&1 || warn "could not start dokploy-traefik."
 fi
 
+# Dokploy runs as services of a one-node Docker swarm. The node's certificate is
+# valid for 90 days and is renewed only while the node runs, so a host that is
+# off across the expiry cannot start those services again. Ask for 10 years. The
+# setting applies to the NEXT certificate: the current one keeps its date until
+# the node renews it, in the second half of its validity.
+if [ "$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null || true)" = "true" ]; then
+  if docker swarm update --cert-expiry 87600h >/dev/null 2>&1; then
+    _crt="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)/swarm/certificates/swarm-node.crt"
+    log "Swarm certificates: 10 years from the next renewal on. The current one is valid until $(openssl x509 -noout -enddate -in "$_crt" 2>/dev/null | cut -d= -f2 || true)."
+  else
+    warn "could not extend the swarm certificate lifetime. Run: docker swarm update --cert-expiry 87600h"
+  fi
+else
+  warn "this Docker is not a swarm manager; the swarm certificate lifetime was not changed."
+fi
+
 # ---------------------------------------------------------------------------
 # 4b. Hub framing middleware — let apps embed in the dev-hub desktop.
 #     A Traefik "hubframe" headers middleware removes X-Frame-Options and sets
