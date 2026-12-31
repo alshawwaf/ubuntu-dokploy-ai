@@ -125,7 +125,7 @@ BYO = {
     "COMPOSE_PROFILES",
 }
 
-# Keys consumed directly by install.sh (Dokploy admin + Cloudflare tunnel ingress) —
+# Keys consumed directly by install.sh (Dokploy admin, Cloudflare tunnel ingress, firewall) —
 # legitimate answers.env entries that bootstrap does not resolve. Listed here so the
 # unknown-key warning below treats them as known rather than flagging them as typos.
 INSTALL_KEYS = {
@@ -133,6 +133,7 @@ INSTALL_KEYS = {
     "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_TUNNEL_NAME",
     "CLOUDFLARE_RECREATE_TUNNEL",
     "DOKPLOY_GATE_USER", "DOKPLOY_GATE_PASSWORD",
+    "LAB_CIDRS",
 }
 
 _ENV_LINE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")

@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover -s tests"""
+import json
 import os
 import sys
 import tempfile
@@ -38,6 +39,49 @@ class ChainTest(unittest.TestCase):
         for iface in ("", "eth0 -j ACCEPT", None):
             with self.assertRaises(ValueError):
                 fw.docker_user_lines(iface)
+
+
+class HostPortsTest(unittest.TestCase):
+    ports = [("A", 5514, "udp"), ("A", 5514, "tcp"), ("B", 5514, "udp")]
+
+    def test_one_rule_per_port_and_network_before_the_drop(self):
+        lines = fw.docker_user_lines("eth0", self.ports, ["192.0.2.0/24", "198.51.100.0/24"])
+        rules = [l for l in lines if "5514" in l]
+        self.assertEqual(len(rules), 4)
+        self.assertEqual(len(set(rules)), 4)
+        self.assertIn("-A DOCKER-USER -i eth0 -s 192.0.2.0/24 -p udp "
+                      "-m conntrack --ctorigdstport 5514 -j RETURN", rules)
+        self.assertTrue(lines[-1].endswith("-j DROP"))
+
+    def test_no_network_means_closed(self):
+        self.assertEqual(fw.docker_user_lines("eth0", self.ports, []), fw.docker_user_lines("eth0"))
+        self.assertIn("closed", fw.summary(self.ports, [])[0])
+
+    def test_removing_a_network_removes_its_rules(self):
+        opened = fw.docker_user_lines("eth0", self.ports, ["192.0.2.0/24"])
+        text, _ = fw.merge_after_rules("", opened)
+        text, gone = fw.merge_after_rules(text, fw.docker_user_lines("eth0", self.ports, []))
+        self.assertNotIn("5514", text)
+        self.assertEqual(len(gone), 2)
+
+    def test_cidrs(self):
+        self.assertEqual(fw.parse_cidrs("192.0.2.9/24, 198.51.100.7,192.0.2.0/24"),
+                         ["192.0.2.0/24", "198.51.100.7/32"])
+        self.assertEqual(fw.parse_cidrs(""), [])
+        for bad in ("lab", "2001:db8::/32", "192.0.2.0/33"):
+            with self.assertRaises(ValueError):
+                fw.parse_cidrs(bad)
+
+    def test_bad_config_entries(self):
+        for entry in ({"port": "5514"}, {"port": 0}, {"port": 5514, "proto": "icmp"}, {"proto": "udp"}):
+            with self.assertRaises(ValueError):
+                fw.host_ports([{"name": "A", "host_ports": [entry]}])
+
+    def test_shipped_config(self):
+        path = os.path.join(os.path.dirname(fw.__file__), "dokploy_config.json")
+        with open(path, encoding="utf-8") as fh:
+            ports = fw.host_ports(json.load(fh))
+        self.assertEqual(ports, [("Drawbridge", 5514, "udp"), ("Drawbridge", 5514, "tcp")])
 
 
 class MergeTest(unittest.TestCase):

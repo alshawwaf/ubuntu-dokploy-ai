@@ -22,7 +22,7 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "paramiko"])
     import paramiko
 
-from firewall_rules import docker_user_lines, merge_after_rules
+from firewall_rules import docker_user_lines, host_ports, merge_after_rules, parse_cidrs
 
 print("DEBUG: Script started...")
 
@@ -1090,7 +1090,7 @@ def deploy_compose(url, cookies, compose_id):
         print(f"Error deploying compose: {e}")
 
 
-def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None):
+def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None, app_configs=()):
     """
     Post-deploy security hardening:
     - UFW: allow only 22/80/443; deploy DOCKER-USER chain to block direct port access
@@ -1106,7 +1106,8 @@ def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None
     # (default-route iface); overridable via WAN_IFACE for laptop/remote runs.
     wan_iface = os.environ.get("WAN_IFACE", "eth0")
 
-    after_rules, _ = merge_after_rules("", docker_user_lines(wan_iface))
+    after_rules, _ = merge_after_rules("", docker_user_lines(
+        wan_iface, host_ports(app_configs), parse_cidrs(os.environ.get("LAB_CIDRS"))))
 
     fail2ban_jail = """[sshd]
 enabled  = true
@@ -1994,6 +1995,7 @@ if __name__ == "__main__":
                 ssh_user=args.ssh_user,
                 ssh_private_path=ssh_private_path if not args.ssh_password else None,
                 ssh_password=args.ssh_password,
+                app_configs=app_configs,
             )
 
         print("\n" + "=" * 60 + "\nDOKPLOY COMPOSE AUTOMATION COMPLETE!\n" + "=" * 60)

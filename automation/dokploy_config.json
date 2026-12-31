@@ -88,6 +88,10 @@
     "domain": "dcsim.{{DOMAIN}}",
     "service": "drawbridge",
     "port": 8000,
+    "host_ports": [
+      {"port": 5514, "proto": "udp"},
+      {"port": 5514, "proto": "tcp"}
+    ],
     "envFile": "drawbridge",
     "composePath": "./docker-compose.dokploy.yml"
   },

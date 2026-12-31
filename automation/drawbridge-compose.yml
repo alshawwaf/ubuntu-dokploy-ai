@@ -5,8 +5,8 @@
 #
 # Known limitations vs the standalone deployment:
 # - Syslog 5514 (Check Point Log Exporter target) is published below, but the
-#   host firewall (ufw + DOCKER-USER chain) blocks non-80/443 by default —
-#   allow it explicitly if the SIEM feature is needed: ufw allow 5514
+#   host firewall (DOCKER-USER chain) blocks non-80/443 by default. The port is
+#   in "host_ports" of dokploy_config.json: set LAB_CIDRS to open it for your lab.
 # - Nutanix Prism (CloudGuard hardcodes :9440 TLS) is not routed; needs a
 #   dedicated Traefik entrypoint or a direct publish + firewall allowance.
 services:

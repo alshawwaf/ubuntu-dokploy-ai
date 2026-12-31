@@ -48,6 +48,8 @@ SKIP_HARDEN="${SKIP_HARDEN:-0}"
 SKIP_DOCKER="${SKIP_DOCKER:-0}"   # --skip-docker: don't install/reconfigure Docker (assume it's managed)
 SKIP_DNS_CHECK="${SKIP_DNS_CHECK:-0}"
 DNS_WARN_ONLY="${DNS_WARN_ONLY:-0}"
+LAB_CIDRS="${LAB_CIDRS:-}"   # networks that may reach the apps' "host_ports"; empty = closed
+FIREWALL_ONLY=0
 CLEAN=""
 UPDATE=""   # --update: redeploy the apps in place, delete nothing
 
@@ -946,6 +948,8 @@ while [ "$#" -gt 0 ]; do
     --admin-password)  ADMIN_PASSWORD="$2"; shift 2 ;;
     --store)           STORE="$2"; shift 2 ;;
     --skip-harden)     SKIP_HARDEN=1; shift ;;
+    --lab-cidrs)       LAB_CIDRS="$2"; shift 2 ;;
+    --firewall-only)   FIREWALL_ONLY=1; shift ;;
     --skip-docker)     SKIP_DOCKER=1; shift ;;
     --skip-dns-check)  SKIP_DNS_CHECK=1; shift ;;
     --dns-warn-only)   DNS_WARN_ONLY=1; shift ;;
@@ -966,6 +970,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -z "$CLEAN" ] || [ -z "$UPDATE" ] || die "--update keeps everything, --clean deletes everything: use one of them."
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  [ -z "$CLEAN$UPDATE" ] && [ "$UNINSTALL" = 0 ] && [ "$SKIP_HARDEN" != 1 ] \
+    || die "--firewall-only changes nothing but the firewall: do not combine it with --update, --clean, --uninstall or --skip-harden."
+fi
 # Deploy keys of the private repositories live next to the secrets store
 # (read by dokploy_automate.py).
 export DEPLOY_KEYS_DIR="$(dirname "$STORE")/deploy-keys"
@@ -985,11 +993,16 @@ detect_wan_iface() {
 # DOCKER-USER lines of the file change (automation/firewall_rules.py). When ufw
 # refuses the result, the previous file comes back.
 UFW_AFTER_RULES="/etc/ufw/after.rules"
+host_ports_summary() {
+  python3 automation/firewall_rules.py --config automation/dokploy_config.json \
+    --lab-cidrs "$LAB_CIDRS" --summary
+}
 apply_docker_user_rules() {
   local bak="$UFW_AFTER_RULES.dokploy-ai.bak"
   rm -f "$bak"
   if [ -f "$UFW_AFTER_RULES" ]; then cp -p "$UFW_AFTER_RULES" "$bak" || return 1; fi
   python3 automation/firewall_rules.py --wan-iface "$WAN_IFACE" \
+    --config automation/dokploy_config.json --lab-cidrs "$LAB_CIDRS" \
     --after-rules "$UFW_AFTER_RULES" || return 1
   if ufw reload; then return 0; fi
   if [ -f "$bak" ]; then cp -p "$bak" "$UFW_AFTER_RULES"; ufw reload || true; fi
@@ -1329,7 +1342,10 @@ fi
 # Resolve the domain early when the answers file sits in the caller's cwd, so
 # the banner shows it (the authoritative resolution below still runs post-cd).
 [ -n "$DOMAIN" ] || DOMAIN="$(answers_value DOMAIN)"
-ui_begin "INSTALL · $INGRESS_MODE" "INSTALL — ingress: $INGRESS_MODE"
+[ -n "$LAB_CIDRS" ] || LAB_CIDRS="$(answers_value LAB_CIDRS)"
+if [ "$FIREWALL_ONLY" = 1 ]; then UI_RICH=0; STEP_TOTAL=2; fi
+if [ "$FIREWALL_ONLY" = 1 ]; then ui_begin "FIREWALL" "FIREWALL — container port rules only"
+else ui_begin "INSTALL · $INGRESS_MODE" "INSTALL — ingress: $INGRESS_MODE"; fi
 step "Preflight checks"
 
 # Locate the repo. When piped via curl|bash there is no local checkout, so clone.
@@ -1350,6 +1366,23 @@ else
 fi
 cd "$REPO_DIR"
 log "Working directory: $REPO_DIR"
+[ -n "$LAB_CIDRS" ] || LAB_CIDRS="$(answers_value LAB_CIDRS)"
+export LAB_CIDRS
+
+# --firewall-only: rewrite the DOCKER-USER chain and stop. The ufw rules, sshd,
+# Docker and the apps are not touched.
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  step "Container port rules"
+  command -v ufw >/dev/null 2>&1 || die "ufw is not installed; run the installer first."
+  WAN_IFACE="${WAN_IFACE:-$(detect_wan_iface)}"
+  [ -n "$WAN_IFACE" ] || die "could not detect the WAN interface. Set WAN_IFACE=<iface> and re-run."
+  apply_docker_user_rules || die "the rules were not applied; see the message above."
+  ufw status | grep -q '^Status: active' \
+    || warn "ufw is not active: the rules are saved, but nothing enforces them until 'ufw enable'."
+  log "WAN interface: $WAN_IFACE. Open for everyone: 80/tcp, 443/tcp."
+  while IFS= read -r _line; do log "$_line"; done < <(host_ports_summary)
+  exit 0
+fi
 
 # Resolve the domain: flag > env > DOMAIN in answers.env.
 if [ -z "$DOMAIN" ] && [ -f "$ANSWERS" ]; then
@@ -1413,6 +1446,9 @@ if [ -z "$WAN_IFACE" ]; then
 fi
 export DOKPLOY_HOST_IP="$PUBLIC_IP" WAN_IFACE
 log "Public IP: ${PUBLIC_IP:-unknown}   WAN interface: $WAN_IFACE"
+# Before anything is changed: this fails on a wrong LAB_CIDRS or host_ports entry.
+HOST_PORTS_INFO="$(host_ports_summary 2>&1)" || die "$HOST_PORTS_INFO"
+[ "$SKIP_HARDEN" != 1 ] || HOST_PORTS_INFO="not managed (--skip-harden)"
 
 # ---------------------------------------------------------------------------
 # 3. Firewall FIRST (INC-2026-03-24: a default-deny firewall alone would have
@@ -1934,6 +1970,9 @@ cat <<SUMMARY
   Secrets store     : $STORE  (mode 0600 — Dokploy admin password inside)
 
   $DOKPLOY_ACCESS
+
+  App ports besides 80/443 (open them with --lab-cidrs, see the README):
+$(printf '%s\n' "$HOST_PORTS_INFO" | sed 's/^/    /')
 
   Show the admin password:  sudo awk -F= '/DOKPLOY_ADMIN_PASSWORD/{print \$2}' $STORE
 
