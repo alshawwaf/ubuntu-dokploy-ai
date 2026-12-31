@@ -13,6 +13,8 @@ Day-2 runbook for a deployed stack. For install/setup see the [README](../README
 - [Intermittent 404s / apps flapping between 200 and 404](#intermittent-404s--apps-flapping-between-200-and-404)
 - [SSH session died mid-install ("message authentication code incorrect")](#ssh-session-died-mid-install-message-authentication-code-incorrect)
 - [Whole board unreachable (every host 404/000, apps deployed fine)](#whole-board-unreachable-every-host-404000-apps-deployed-fine)
+- [Swarm certificate expired (Dokploy does not start)](#swarm-certificate-expired-dokploy-does-not-start)
+- [An app port besides 80/443 is not reachable](#an-app-port-besides-80443-is-not-reachable)
 - [Core apps missing after install (only the agentic apps present)](#core-apps-missing-after-install-only-the-agentic-apps-present)
 - [Private app skipped (deploy key missing)](#private-app-skipped-deploy-key-missing)
 - [Open WebUI can't reach Ollama](#open-webui-cant-reach-ollama)
@@ -183,12 +185,70 @@ docker ps -a --format '{{.Names}}' | grep dokploy-traefik || echo MISSING
 
 An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, re-run the installer with `--update` or create the container manually with the official shape (see `install.sh`, Dokploy platform step).
 
-## Core apps missing after install (only the agentic apps present)
+## Swarm certificate expired (Dokploy does not start)
 
-If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: the heavy wave now runs with `--no-purge` (adds to the core deployment instead of wiping it) and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh --update` — or deploy the heavy tier manually with `--no-purge`:
+**Symptom.** After the host was off for some weeks, the Dokploy services do not start. `journalctl -u docker` shows `x509: certificate has expired or is not yet valid`, and containers fail with `invalid cluster node while attaching to network`.
+
+**Cause.** Dokploy runs on a one-node Docker swarm. The certificate of the node is valid for 90 days by default, and Docker renews it only while the node runs.
+
+**Prevention (built in).** Every install and `--update` runs `docker swarm update --cert-expiry 87600h` (10 years). This applies to the **next** certificate. The current one keeps its date until the node renews it, in the second half of its validity, so on a new host the 90-day limit still counts until that first renewal. Check the date:
 
 ```bash
-python3 automation/dokploy_automate.py <common args> --tier heavy --no-purge
+sudo openssl x509 -noout -dates -in /var/lib/docker/swarm/certificates/swarm-node.crt
+```
+
+To get a new certificate at once, run `docker swarm ca --rotate --cert-expiry 87600h`. It also replaces the swarm's root certificate, so use it on a one-node swarm that works, not on one that has expired.
+
+**Recover.** The node can renew its certificate only when the clock is inside the validity of the old one, so the clock is set back for a few minutes. Use a console: SSH and TLS connections can fail while the clock is wrong.
+
+1. Note the dates printed by the command above. Choose a time shortly before `notAfter`, for example one day: there Docker renews the certificate soon after it starts.
+2. Stop time sync and Docker, then back up the swarm state (it contains keys, so keep the copy private):
+
+   ```bash
+   sudo timedatectl set-ntp false
+   sudo systemctl stop docker.socket docker
+   sudo cp -a /var/lib/docker/swarm /root/swarm-backup
+   ```
+
+   On a virtual machine, also turn off the hypervisor's time sync for the guest.
+3. Set the clock and start Docker:
+
+   ```bash
+   sudo date -s "<time shortly before notAfter>"
+   sudo systemctl start docker
+   sudo docker swarm update --cert-expiry 87600h
+   ```
+
+4. Repeat the `openssl` command until `notAfter` is about ten years ahead. This can take a few minutes. If it does not change, restart Docker once.
+5. Stop Docker, restore the clock, and start Docker again:
+
+   ```bash
+   sudo systemctl stop docker.socket docker
+   sudo timedatectl set-ntp true
+   timedatectl            # wait for the correct time and "synchronized: yes"
+   sudo systemctl start docker
+   sudo docker service ls
+   ```
+
+If the host cannot reach a time server, set the clock with `date -s` before you start Docker. Delete the backup when everything runs.
+
+## An app port besides 80/443 is not reachable
+
+Ports such as syslog `5514` of Drawbridge are closed until a network is allowed ([README](../README.md#app-ports-for-the-lab-network)). `ufw allow 5514` does not help: Docker forwards the packets before those rules apply. See what is open:
+
+```bash
+sudo iptables -L DOCKER-USER -n -v
+docker ps --format '{{.Names}}: {{.Ports}}' | grep 5514
+```
+
+Each allowed network has one `ctorigdstport 5514` line per protocol above the `DROP` line. If they are missing, run `sudo ./install.sh --firewall-only --lab-cidrs <network>` and put the value in `answers.env`. If the counters of the `DROP` line rise instead, the sender's address is not in the networks you listed.
+
+## Core apps missing after install (only the agentic apps present)
+
+If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: nothing is deleted without `--wipe` or `--clean`, the heavy wave gets neither, and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh --update` — or deploy the core tier manually:
+
+```bash
+python3 automation/dokploy_automate.py <common args> --tier core
 ```
 
 ## Private app skipped (deploy key missing)

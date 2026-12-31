@@ -147,7 +147,7 @@ curl -fsSL https://raw.githubusercontent.com/alshawwaf/ubuntu-dokploy-ai/main/in
 
 **Good to know**
 
-- **Idempotent host setup** — generated secrets persist and are reused, installs are guarded, firewall rules re-apply cleanly. The apps are the exception: see the warning below.
+- **Idempotent host setup** — generated secrets persist and are reused, installs are guarded, firewall rules re-apply cleanly. On a host that already has apps, a plain re-run stops and changes nothing: choose `--update` or `--wipe`.
 - **Self-updating** — piped runs refresh their on-disk clone (`/opt/ubuntu-dokploy-ai`) from `main` at startup; every run uses the latest installer.
 - **Everything is logged** — the live panel shows the tail; the full raw output of every command lands in `/var/log/dokploy-ai-install.log`.
 - **No `curl`?** `wget -qO- https://raw.githubusercontent.com/alshawwaf/ubuntu-dokploy-ai/main/install.sh | sudo bash -s -- --domain yourdomain.com`
@@ -164,8 +164,21 @@ sudo ./install.sh --update --domain yourdomain.com --ingress tunnel --answers /p
 - Environment variables edited in the Dokploy UI are replaced by the rendered ones. Put your values in `answers.env`.
 - Nothing converts data: when an app's new version renames a volume or changes its database, migrate that app by hand.
 
+> [!IMPORTANT]
+> `--update` applies the host steps again too: the `ufw` rules are reset to the installer's own set, and `/etc/fail2ban/jail.local` and the `sshd` root login setting are rewritten. Rules you added by hand (another SSH port, for example) are gone afterwards. Add `--skip-harden` to leave them alone. With tunnel ingress, always pass `--ingress tunnel`.
+
+### Start over on a running host
+
+```bash
+sudo ./install.sh --wipe --domain yourdomain.com --ingress tunnel --answers /path/to/answers.env
+```
+
 > [!CAUTION]
-> **A re-run without `--update` deletes the apps' data.** It is a clean slate: every compose in the Dokploy project is deleted **with its volumes** before the apps are deployed again.
+> `--wipe` deletes every app in the Dokploy project **with its volumes** (databases, workflows, model weights) and deploys again. `--clean` does the same for **every** Dokploy project on the host. This cannot be undone.
+
+You confirm by typing the domain. Without a terminal (cron, CI) the run stops unless `--yes-delete-data` is on the command line too. If a piped `curl | sudo bash` run cannot read your answer, start the installer from its file: `sudo /opt/ubuntu-dokploy-ai/install.sh --wipe …`.
+
+With neither flag, the installer looks for apps in `/etc/dokploy/compose` and `/etc/dokploy/applications`. If it finds one, it stops before it changes anything. An install that broke off before its first app can simply be started again.
 
 ---
 
@@ -210,7 +223,7 @@ Most apps clone from public HTTPS repos. An app marked `"private": true` in [`do
    Add the `ssh-…` line there and leave **Allow write access** off.
 3. Re-run the installer with `--update`. It checks the access with `git ls-remote` and deploys the app.
 
-Existing keys are always reused, also after an uninstall (unless you pass `--purge-secrets`). To create the keys without deploying anything, run `dokploy_automate.py --keys-only`. An app that is already deployed keeps running while its key is missing; only `--clean` deletes it.
+Existing keys are always reused, also after an uninstall (unless you pass `--purge-secrets`). To create the keys without deploying anything, run `dokploy_automate.py --keys-only`. An app that is already deployed keeps running while its key is missing, even with `--wipe`. Only `--clean` deletes it.
 
 **Script Builder** has an SSH URL but no `"private": true`, so it is **skipped by default**. To include it, add that field and follow the steps above, or register the box's own key (`sudo cat /root/.ssh/id_rsa.pub`) on GitHub and run with `ALLOW_SSH_REPOS=1`.
 
@@ -245,16 +258,16 @@ A fixed **14-step pipeline**, each step a row on the [live dashboard](#the-live-
 | 2 | **Base packages** | Apt packages only (`python3-requests`, `python3-paramiko`, `python3-yaml`, `git`, `ufw`, `fail2ban`, `unattended-upgrades`) — no PyPI/pip. Detects the public IP and WAN interface. |
 | 3 | **Base firewall** | `ufw` default-deny; allow `22/80/443` (only `22` in tunnel mode — the tunnel dials out). |
 | 4 | **Docker engine** | Installed if absent, then Docker's address pools are **pinned to `10.201/10.202.0.0/16`** — the stock pools spill into `192.168.0.0/16` after ~16 networks and can black-hole SSH on a `192.168.x` management LAN. |
-| 5 | **Dokploy platform** | Installed if absent. Resumed installs also verify the **`dokploy-traefik` container** exists and create it if not — without it every app deploys but nothing listens on 80/443. |
+| 5 | **Dokploy platform** | Installed if absent. Sets the [swarm certificate lifetime](docs/operations.md#swarm-certificate-expired-dokploy-does-not-start) to 10 years. Resumed installs also verify the **`dokploy-traefik` container** exists and create it if not — without it every app deploys but nothing listens on 80/443. |
 | 6 | **Traefik hubframe middleware** | Strips `X-Frame-Options` / sets a permissive `frame-ancestors` CSP as a default middleware, so every app can embed in the Dev Hub desktop. |
-| 7 | **Host hardening** | `DOCKER-USER` iptables chain (all app ports forced through Traefik), `fail2ban`, unattended upgrades, root key-only sshd, an `authorized_keys` audit — and on **vmxnet3** vNICs, NIC offloads are disabled (persisted) to stop corrupted-stream SSH drops under load. |
+| 7 | **Host hardening** | `DOCKER-USER` iptables chain (all app ports forced through Traefik, except [ports opened for the lab](#app-ports-for-the-lab-network)), `fail2ban`, unattended upgrades, root key-only sshd, an `authorized_keys` audit — and on **vmxnet3** vNICs, NIC offloads are disabled (persisted) to stop corrupted-stream SSH drops under load. |
 | 8 | **Loopback SSH key** | Generated + self-authorized so Dokploy manages the box over `127.0.0.1` with no external exposure. |
 | 9 | **Secrets & env rendering** | [`bootstrap_secrets.py`](automation/bootstrap_secrets.py) generates strong secrets into `/etc/dokploy-ai/secrets.env` (0600, reused every run) and renders every app `.env` from [`automation/envs/`](automation/envs/). |
 | 10 | **Cloudflare Tunnel ingress** | *(tunnel mode)* [`setup_tunnel.py`](automation/setup_tunnel.py) provisions `cloudflared`, the named tunnel, the proxied wildcard `CNAME`, and the systemd service; gates the Dokploy dashboard behind basic auth at `dokploy.<DOMAIN>`. |
 | 11 | **Agentic playground fetch** | Creates the deploy key of every [private app](#private-repositories) and checks its access, then fetches cp-agentic-mcp-playground with its key to `/opt/cp-agentic-mcp-playground` — a reference copy, updated in place on re-runs. The running app is the Dokploy compose of step 14. |
 | 12 | **DNS pre-check** | *(letsencrypt mode)* [`dns_precheck.py`](automation/dns_precheck.py) confirms the wildcard + every subdomain resolve; aborts with the exact record to add if not. |
-| 13 | **Core apps — hub + essentials** | Without `--update`, first deletes every compose in the project with its volumes. [`dokploy_automate.py`](automation/dokploy_automate.py) registers the Dokploy admin and **triggers** the hub + lightweight apps. Dokploy deploys in submission order — **`https://hub.<DOMAIN>` is reachable in a couple of minutes**. |
-| 14 | **AI stack — models + agentic bundle** | Queues the heavy tier right behind core (`--tier heavy --no-purge` — it *adds*, never clean-slates), then **one verification pass over the whole board**: every app must have running containers *and* actually serve. |
+| 13 | **Core apps — hub + essentials** | With `--wipe`, first deletes every app in the project with its volumes. [`dokploy_automate.py`](automation/dokploy_automate.py) registers the Dokploy admin and **triggers** the hub + lightweight apps. Dokploy deploys in submission order — **`https://hub.<DOMAIN>` is reachable in a couple of minutes**. |
+| 14 | **AI stack — models + agentic bundle** | Queues the heavy tier right behind core (`--tier heavy` — it only *adds*), then **one verification pass over the whole board**: every app must have running containers *and* actually serve. Last, `/etc/dokploy` is set to `755` and each app's `code/.env` to `600`. |
 
 ### Why installs are fast — prebuilt images
 
@@ -323,6 +336,7 @@ Copy [`answers.env.example`](answers.env.example) → `answers.env` (git-ignored
 
 | Key | When | Purpose |
 |---|---|---|
+| `LAB_CIDRS` | optional | IPv4 networks that may reach the [app ports besides 80/443](#app-ports-for-the-lab-network), comma-separated (default: none) |
 | `CLOUDFLARE_TUNNEL_NAME` | tunnel, optional | Named tunnel to create/reuse (default `devhub`) |
 | `DOKPLOY_GATE_USER` / `DOKPLOY_GATE_PASSWORD` | tunnel, optional | Basic-auth for `dokploy.<DOMAIN>` (default `admin` / the Dokploy admin password) |
 | `OPENAI_API_KEY` · `GEMINI_API_KEY` · `ANTHROPIC_API_KEY` · `LAKERA_API_KEY` | optional | LLM / guardrail provider keys for the agentic + guardrails apps |
@@ -411,12 +425,39 @@ The hardening is grounded in two real 2026 compromises of the lab host — [docs
 Applied on every install (unless `--skip-harden`):
 
 - **`ufw` default-deny** — only `22/80/443` inbound (`22` only in tunnel mode). A firewall alone would have prevented the first incident.
-- **`DOCKER-USER` iptables chain** — all container traffic forced through Traefik, closing the direct-port bypass behind the second incident. Aborts if the WAN interface can't be detected (`WAN_IFACE=<iface>` to override).
+- **`DOCKER-USER` iptables chain** — all container traffic forced through Traefik, closing the direct-port bypass behind the second incident. The rules match the port the client connected to, not the container's port, so a container published as `5050->80` stays closed. Aborts if the WAN interface can't be detected (`WAN_IFACE=<iface>` to override).
 - **No shipped secrets** — tracked composes reference `${VARS}` and fail closed if unset.
 - **`fail2ban`**, **unattended security upgrades**, **root key-only sshd**, and a baseline `authorized_keys` audit.
 - **vmxnet3 offload workaround** — on ESXi VMs, NIC checksum/segmentation offloads are disabled (persisted) to stop long-lived connections dying under load with `ssh: message authentication code incorrect`.
+- **File modes** — after every install and update, `/etc/dokploy` is `755` and `compose/*/code/.env` is `600`. Dokploy writes the `.env` again when you deploy from its UI; the next `--update` sets the mode again.
 
-**Port exposure policy** — database ports bind to `127.0.0.1` only; services talk over Docker networks:
+### App ports for the lab network
+
+A few apps need a port that is not HTTP and cannot go through Traefik. They are listed in `host_ports` in [`dokploy_config.json`](automation/dokploy_config.json), today one app:
+
+| App | Port | Purpose |
+|---|---|---|
+| Drawbridge | `5514` udp + tcp | Syslog receiver (Check Point Log Exporter target) |
+
+These ports are **closed** until you name the networks that may use them, and the run summary says which state they are in. Set `LAB_CIDRS` in `answers.env`, or pass it once:
+
+```bash
+sudo ./install.sh --firewall-only --lab-cidrs 192.0.2.0/24,198.51.100.0/24
+```
+
+`--firewall-only` rewrites the `DOCKER-USER` rules and nothing else: no packages, no `ufw` rules, no apps. The value is not stored, so keep it in `answers.env`; a later run without it closes the ports again.
+
+To add a port, publish it in the app's compose file and list it in the config:
+
+```json
+"host_ports": [{"port": 5514, "proto": "udp"}, {"port": 5514, "proto": "tcp"}]
+```
+
+`port` is the host side of the mapping. The rules cover IPv4 on the outside interface (`WAN_IFACE`); the chain does not filter other interfaces.
+
+### Port exposure policy
+
+Database ports bind to `127.0.0.1` only; services talk over Docker networks:
 
 | Port | Service | Binding |
 |---|---|---|
@@ -441,12 +482,16 @@ Applied on every install (unless `--skip-harden`):
 | `--admin-password <p>` | Dokploy admin password (default: generated + persisted) |
 | `--store <path>` | Secret store path (default `/etc/dokploy-ai/secrets.env`) |
 | `--ingress <mode>` | `letsencrypt` (default) or `tunnel` |
+| `--lab-cidrs <list>` | IPv4 networks, comma-separated, that may reach the [app ports besides 80/443](#app-ports-for-the-lab-network) (or `LAB_CIDRS`; default: closed) |
+| `--firewall-only` | Rewrite only the `DOCKER-USER` rules, then stop |
 | `--skip-harden` | Skip host hardening |
 | `--skip-docker` | Don't install or reconfigure Docker — use the existing engine untouched |
 | `--skip-dns-check` | Deploy even if DNS isn't ready (ignored in tunnel mode) |
 | `--dns-warn-only` | Report DNS problems but continue |
 | `--update` | Update a running host in place: redeploy every app and delete nothing (see [Update a running host](#update-a-running-host)) |
-| `--clean` | Delete **every** Dokploy project with its volumes before redeploying |
+| `--wipe` | Delete the apps of the Dokploy project **with their data**, then deploy (see [Start over on a running host](#start-over-on-a-running-host)) |
+| `--clean` | Like `--wipe`, but for **every** Dokploy project |
+| `--yes-delete-data` | Confirms `--wipe` / `--clean` when no terminal is attached |
 | `--plain` | Force plain numbered-step output |
 | `--big` | Double-width (2×) dashboard text, on terminals that support DEC double-width |
 | `--uninstall` | Full teardown mode (see [Uninstall](#uninstall)) |
@@ -473,8 +518,9 @@ Applied on every install (unless `--skip-harden`):
 | `--project` | no | `Agentic Demos` | Dokploy project name |
 | `--app <name>` | no | — | Only process this single app |
 | `--tier` | no | `all` | Deploy only `core`, `heavy`, or `all` (per-app `"tier"` in the config) |
-| `--no-purge` | no | off | Don't clean-slate the environment first — **required on the second/heavy wave**, otherwise it deletes the first wave's apps |
-| `--update` | no | off | Delete nothing (implies `--no-purge`) and redeploy each app into the compose it already has, matched by name, former name (`"formerly"` in the config) or domain |
+| `--wipe` | no | off | Before deploying, delete every compose (with its volumes) and application in the project. First tier wave only |
+| `--no-purge` | no | off | No effect; nothing is deleted without `--wipe` or `--clean`. Kept for older commands |
+| `--update` | no | off | Delete nothing and redeploy each app into the compose it already has, matched by name, former name (`"formerly"` in the config) or domain |
 | `--keys-only` | no | off | Only create the deploy keys of the private apps and check their access |
 | `--checkout <app>=<dir>` | no | — | With `--keys-only`: also clone or update that private app's repository in `<dir>` |
 | `--skip-harden` | no | off | Skip the built-in `harden_server` step |
@@ -493,7 +539,8 @@ Applied on every install (unless `--skip-harden`):
 | `INGRESS_MODE` | `letsencrypt` or `tunnel` (alternative to `--ingress`) |
 | `ALLOW_SSH_REPOS` | `1` includes apps with an SSH URL that are not marked `"private"`, cloned with the box's own key |
 | `DEPLOY_KEYS_DIR` | *(`dokploy_automate.py` only)* where the [deploy keys](#private-repositories) are kept (default `/etc/dokploy-ai/deploy-keys`) |
-| `WAN_IFACE` | Interface the `DOCKER-USER` chain guards |
+| `WAN_IFACE` | Interface the `DOCKER-USER` chain guards (default: the default route's) |
+| `LAB_CIDRS` | Same as `--lab-cidrs` |
 | `DOKPLOY_HOST_IP` | Host IP used for the AI Guardrails → Ollama URL and DNS check |
 | `DEV_HUB_COMPOSE_PATH` / `AGENTIC_COMPOSE_PATH` | Compose paths (rendered dev-hub / cloned agentic playground) |
 | `NO_RICH_UI` | `1` forces plain output (same as `--plain`) |
@@ -552,6 +599,7 @@ answers.env.example           # Operator inputs (domain + bring-your-own API key
 
 automation/
 ├── dokploy_automate.py       # Orchestrator: Dokploy API, server, apps, domains
+├── firewall_rules.py         # DOCKER-USER rules for published container ports
 ├── bootstrap_secrets.py      # Generates/persists secrets; renders .env files + dev-hub compose
 ├── setup_tunnel.py           # (tunnel mode) cloudflared + Cloudflare Tunnel + wildcard CNAME
 ├── dns_precheck.py           # Pre-deploy wildcard/subdomain DNS resolution check
@@ -564,6 +612,8 @@ automation/
 ├── seed_expanded.py          # Reference Dev Hub DB seeder (runs inside Dev Hub; not called here)
 ├── envs/                     # .env_*.example templates (rendered → .env_* at install)
 └── utils/                    # verify_deployment.py, check_*, bootstrap.py, cleanup_and_install.sh
+
+tests/                        # python3 -m unittest discover -s tests
 
 docs/
 ├── PLATFORM_OVERVIEW.md      # The platform story: audience, architecture, MCP fleet
@@ -582,6 +632,6 @@ docs/
 
 ## Operations & troubleshooting
 
-The day-2 runbook — Ollama models and errors, network topology, the Docker address-pool SSH trap, intermittent 404s, SSH drops mid-install, missing-Traefik recovery, compose project-name gotchas, and more — lives in **[docs/operations.md](docs/operations.md)**.
+The day-2 runbook — Ollama models and errors, network topology, the Docker address-pool SSH trap, intermittent 404s, SSH drops mid-install, missing-Traefik recovery, an expired swarm certificate, compose project-name gotchas, and more — lives in **[docs/operations.md](docs/operations.md)**.
 
 If a deploy fails with a `zodError` or `400 Invalid JSON`, the salvaged **[Dokploy API notes](docs/reference/lab-bootstrap-README.md)** are the fastest way to unstick it.

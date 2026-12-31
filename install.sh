@@ -8,15 +8,40 @@
 #
 # or clone the repo and run ./install.sh --domain example.com.
 #
-# It is idempotent: generated secrets are persisted and reused, package/Docker/
-# Dokploy installs are guarded, and firewall rules re-apply cleanly. Re-running
-# redeploys the apps from automation/dokploy_config.json.
+# The host setup is idempotent: generated secrets are persisted and reused,
+# package/Docker/Dokploy installs are guarded, and firewall rules re-apply cleanly.
 #
-# CAUTION: a plain re-run is a clean slate for the apps: it deletes every compose
-# in the Dokploy project WITH its volumes (databases, workflows, models) before it
-# deploys. To bring a running host to the latest versions and keep its data:
+# On a host that already has apps, a plain run stops and changes nothing. Choose:
 #
 #   sudo ./install.sh --update --domain example.com [--ingress tunnel] [--answers answers.env]
+#       Redeploy the apps in place and keep their data.
+#   sudo ./install.sh --wipe --domain example.com [...]
+#       Delete the apps of the Dokploy project WITH their data (databases,
+#       workflows, models), then deploy again. Asks you to type the domain.
+#   sudo ./install.sh --firewall-only [--lab-cidrs 192.0.2.0/24]
+#       Rewrite the rules for published container ports and nothing else.
+#
+# Options:
+#   --domain <d>          root domain (or ROOT_DOMAIN, or DOMAIN= in the answers file)
+#   --answers <file>      answers file (default answers.env)
+#   --ingress <mode>      letsencrypt (default) or tunnel
+#   --admin-email <e>     Dokploy admin e-mail (default admin@<domain>)
+#   --admin-password <p>  Dokploy admin password (default: generated and stored)
+#   --store <path>        secrets store (default /etc/dokploy-ai/secrets.env)
+#   --lab-cidrs <list>    IPv4 networks, comma-separated, that may reach the app
+#                         ports besides 80/443 ("host_ports" in dokploy_config.json);
+#                         also LAB_CIDRS= in the answers file. Default: closed.
+#   --firewall-only       apply only those port rules
+#   --update              update in place, delete nothing
+#   --wipe                delete the apps with their data first
+#   --clean               like --wipe, but for EVERY Dokploy project
+#   --yes-delete-data     confirms --wipe/--clean when no terminal is attached
+#   --skip-harden         no firewall, fail2ban or sshd changes
+#   --skip-docker         use the installed Docker as it is
+#   --skip-dns-check      deploy even if DNS is not ready
+#   --dns-warn-only       report DNS problems but continue
+#   --plain | --big       plain output | double-width dashboard
+#   -h, --help            this text
 #
 # Order:  preflight -> firewall -> Docker+Dokploy -> self SSH key -> secrets
 #         -> DNS pre-check -> deploy (dokploy_automate.py) -> verify.
@@ -969,7 +994,8 @@ while [ "$#" -gt 0 ]; do
     --purge-secrets)   PURGE_SECRETS=1; shift ;;
     --remove-docker)   REMOVE_DOCKER=1; shift ;;
     -h|--help)
-      grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      # The comment block at the top of this file, without the #! line.
+      awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/, ""); print}' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
