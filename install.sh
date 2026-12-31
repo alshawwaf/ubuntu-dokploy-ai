@@ -66,6 +66,8 @@ DOKPLOY_GATE_PASSWORD="${DOKPLOY_GATE_PASSWORD:-}"
 # Destructive-mode flags are deliberately NOT env-inheritable: only the explicit
 # command-line flags below can arm them.
 UNINSTALL=0
+WIPE=""             # --wipe: delete the apps of the project with their data, then deploy
+YES_DELETE_DATA=0   # --yes-delete-data: confirms --wipe/--clean when no terminal is attached
 ASSUME_YES=0
 KEEP_IMAGES=0
 KEEP_MODELS=0
@@ -956,6 +958,8 @@ while [ "$#" -gt 0 ]; do
     --ingress)         INGRESS_MODE="$2"; shift 2 ;;
     --clean)           CLEAN="--clean"; shift ;;
     --update)          UPDATE="--update"; shift ;;
+    --wipe)            WIPE="--wipe"; shift ;;
+    --yes-delete-data) YES_DELETE_DATA=1; shift ;;
     --plain)           UI_RICH=0; shift ;;
     --big)             BIG=1; shift ;;
     --uninstall)       UNINSTALL=1; shift ;;
@@ -969,10 +973,10 @@ while [ "$#" -gt 0 ]; do
     *) die "unknown argument: $1" ;;
   esac
 done
-[ -z "$CLEAN" ] || [ -z "$UPDATE" ] || die "--update keeps everything, --clean deletes everything: use one of them."
+[ -z "$CLEAN$WIPE" ] || [ -z "$UPDATE" ] || die "--update keeps the apps' data, --wipe and --clean delete it: use one of them."
 if [ "$FIREWALL_ONLY" = 1 ]; then
-  [ -z "$CLEAN$UPDATE" ] && [ "$UNINSTALL" = 0 ] && [ "$SKIP_HARDEN" != 1 ] \
-    || die "--firewall-only changes nothing but the firewall: do not combine it with --update, --clean, --uninstall or --skip-harden."
+  [ -z "$CLEAN$WIPE$UPDATE" ] && [ "$UNINSTALL" = 0 ] && [ "$SKIP_HARDEN" != 1 ] \
+    || die "--firewall-only changes nothing but the firewall: do not combine it with --update, --wipe, --clean, --uninstall or --skip-harden."
 fi
 # Deploy keys of the private repositories live next to the secrets store
 # (read by dokploy_automate.py).
@@ -983,6 +987,40 @@ answers_value() {
   local key="$1"
   [ -f "$ANSWERS" ] || return 0
   awk -F= -v k="^${key}=" '$0 ~ k {sub(/^[^=]*=/, ""); print; exit}' "$ANSWERS" | tr -d '[:space:]'
+}
+
+# The apps Dokploy has on this host, one folder name per line ($1 = /etc/dokploy).
+# Nothing is printed on a fresh host, or when an install stopped before its first
+# deployment: such a run can simply be repeated.
+existing_apps() {
+  local d
+  for d in "$1"/compose/*/ "$1"/applications/*/; do
+    if [ -d "$d" ]; then basename "$d"; fi
+  done
+  return 0
+}
+
+# Ask before --wipe/--clean. With a terminal the operator types the domain;
+# without one, --yes-delete-data has to be on the command line.
+confirm_wipe() {
+  local apps="$1" reply="" scope="every app in the Dokploy project"
+  [ -z "$CLEAN" ] || scope="EVERY Dokploy project, also those this installer did not create,"
+  [ -n "$DOMAIN" ] || die "--wipe and --clean need the domain: pass --domain <domain>."
+  printf '\nThis deletes %s with its data (Docker volumes: databases, workflows, models) on %s.\nIt cannot be undone. Apps on this host now:\n%s\n' \
+    "$scope" "$(hostname)" "$(printf '%s\n' "${apps:-none}" | sed 's/^/  - /')" >&2
+  if { : </dev/tty; } 2>/dev/null; then
+    printf 'Type the domain (%s) to continue: ' "$DOMAIN" >&2
+    # Ignored job-control signals: from a background process group (curl | sudo
+    # bash) the read then fails instead of stopping the script forever.
+    trap '' TTIN TTOU
+    IFS= read -r reply 2>/dev/null </dev/tty \
+      || die "could not read the answer. Nothing was deleted. Run the installer from a file: sudo $INSTALL_DIR/install.sh ..."
+    trap - TTIN TTOU
+    [ "$reply" = "$DOMAIN" ] || die "the answer is not '$DOMAIN'. Nothing was deleted."
+  else
+    [ "$YES_DELETE_DATA" = 1 ] \
+      || die "no terminal to confirm on. Nothing was deleted. Add --yes-delete-data to delete the data without a question."
+  fi
 }
 
 detect_wan_iface() {
@@ -1343,7 +1381,19 @@ fi
 # the banner shows it (the authoritative resolution below still runs post-cd).
 [ -n "$DOMAIN" ] || DOMAIN="$(answers_value DOMAIN)"
 [ -n "$LAB_CIDRS" ] || LAB_CIDRS="$(answers_value LAB_CIDRS)"
-if [ "$FIREWALL_ONLY" = 1 ]; then UI_RICH=0; STEP_TOTAL=2; fi
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  UI_RICH=0; STEP_TOTAL=2
+else
+  # Before anything changes: what happens to the apps that are already here?
+  EXISTING_APPS="$(existing_apps /etc/dokploy)"
+  if [ -n "$CLEAN$WIPE" ]; then
+    confirm_wipe "$EXISTING_APPS"
+  elif [ -n "$EXISTING_APPS" ] && [ -z "$UPDATE" ]; then
+    die "this host already has $(printf '%s\n' "$EXISTING_APPS" | wc -l | tr -d ' ') app(s) in /etc/dokploy. Nothing was changed. Choose one:
+  --update   redeploy the apps in place and keep their data
+  --wipe     delete the apps WITH their data, then deploy again"
+  fi
+fi
 if [ "$FIREWALL_ONLY" = 1 ]; then ui_begin "FIREWALL" "FIREWALL — container port rules only"
 else ui_begin "INSTALL · $INGRESS_MODE" "INSTALL — ingress: $INGRESS_MODE"; fi
 step "Preflight checks"
@@ -1908,22 +1958,19 @@ _vf_common=( --url http://localhost:3000 --email "$ADMIN_EMAIL" --password "$ADM
 step "Core apps — hub + essentials"
 log "Deploying the hub + lightweight apps first, so $HUB_URL is reachable"
 log "in a couple of minutes; the heavy AI stack queues right behind them."
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN $UPDATE
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN $WIPE $UPDATE
 
 step "AI stack — models + agentic bundle"
 log "Queueing the LLM/agentic stack behind the core apps (Dokploy deploys in"
 log "order, so the hub still comes up first), then verifying the whole board."
-# --no-purge (and NO $CLEAN) is critical: this is the SECOND wave. A tier deploy
-# otherwise clean-slates the whole Dokploy environment before deploying — and
-# $CLEAN/--clean deletes every project — either of which would DESTROY the core
-# tier we just triggered. The heavy wave must only ADD to the existing core
-# deployment, so the clean-slate belongs to the core (first) wave alone.
+# NO $CLEAN and NO $WIPE here: this is the SECOND wave. Either would delete the
+# core tier that was just triggered. The heavy wave only ADDS to it.
 #
 # The heavy TRIGGER runs immediately after the core trigger (no verify barrier
 # between them): Dokploy processes deployments in submission order, so the core
 # apps still build/pull first and the hub is up just as fast — but the heavy
 # wave no longer idles for the length of the core verification (~3-6 min saved).
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy --no-purge $UPDATE || \
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy $UPDATE || \
   warn "heavy-tier deploy trigger reported an error — check the Dokploy dashboard."
 # ONE verify pass over the WHOLE board (every app, both tiers): the live board
 # shows the hub flip green early, and a core app that went missing (e.g. a
@@ -1984,7 +2031,7 @@ $(printf '%s\n' "$HOST_PORTS_INFO" | sed 's/^/    /')
   (Uninstall with --keep-models and the next install skips this entirely.)
 
   Any bring-your-own API keys you did not supply were reported above; add
-  them to answers.env and re-run this script WITH --update to enable those
-  integrations (without it a re-run deletes the apps' data).
+  them to answers.env and re-run this script with --update to enable those
+  integrations.
 ============================================================
 SUMMARY

@@ -1444,16 +1444,20 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no-purge",
         action="store_true",
-        help="Do NOT delete existing env services before deploying. Use on the 2nd+ "
-             "tier wave (e.g. --tier heavy) so it ADDS to the already-deployed earlier "
-             "tier instead of wiping it. Without this, a tier deploy clean-slates the "
-             "whole environment first, which would destroy a previously-deployed tier.",
+        help="No effect: nothing is deleted unless --wipe or --clean is given. Kept so "
+             "that older commands still run.",
+    )
+    parser.add_argument(
+        "--wipe",
+        action="store_true",
+        help="Before deploying, delete every compose (with its volumes) and application in "
+             "the target project. Give it on the first tier wave only.",
     )
     parser.add_argument(
         "--update",
         action="store_true",
-        help="Update a running host in place: delete nothing (implies --no-purge), and "
-             "redeploy each app into the compose it already has, in any project.",
+        help="Update a running host in place: delete nothing, and redeploy each app into "
+             "the compose it already has, in any project.",
     )
     parser.add_argument(
         "--keys-only",
@@ -1472,8 +1476,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.update and args.clean:
         parser.error("--update keeps everything, --clean deletes everything: use one of them.")
-    if args.update:
-        args.no_purge = True
+    if args.wipe and (args.update or args.no_purge or args.app):
+        parser.error("--wipe deletes every app in the project: it cannot be combined with "
+                     "--update, --no-purge or --app.")
     url = args.url.rstrip("/")
     ip_address = args.ip or url.split("//")[-1].split(":")[0]
     root_domain = args.domain
@@ -1714,7 +1719,8 @@ if __name__ == "__main__":
 
         if args.update and (not all_projects or any(not eids for _, eids, _ in all_projects)):
             # An incomplete list would make deployed apps look new and deploy them twice.
-            print("Error: --update could not list the Dokploy projects and environments. Nothing was changed.")
+            print("Error: --update could not list the Dokploy projects and environments. Nothing was changed. "
+                  "If no app was ever deployed on this host, run without --update.")
             sys.exit(1)
 
         if args.clean and all_projects:
@@ -1788,12 +1794,10 @@ if __name__ == "__main__":
             print(f"CRITICAL: Failed to establish project/environment context. project_id={project_id}, env_id={env_id}")
             sys.exit(1)
 
-        if not args.app and not args.no_purge:
-            print("Cleaning up existing deployments...")
+        if args.wipe:
+            print("--wipe: deleting the existing deployments with their volumes...")
             delete_all_services(url, cookies, env_id,
                                 keep=[n for n, a in private_apps.items() if a["error"]])
-        elif args.no_purge:
-            print("--no-purge: keeping existing env services (adding this tier on top).")
 
         # Fetch existing apps in the environment
         if args.update:
