@@ -101,7 +101,8 @@
   {
     "name": "CP Agentic MCP Playground",
     "tier": "heavy",
-    "repo": "https://github.com/alshawwaf/cp-agentic-mcp-playground.git",
+    "repo": "git@github.com:alshawwaf/cp-agentic-mcp-playground.git",
+    "private": true,
     "envFile": "agentic",
     "service": "n8n",
     "exposures": [

@@ -32,7 +32,6 @@ set -Eeuo pipefail
 # Defaults / configuration (flags override; env vars are the fallback).
 # ---------------------------------------------------------------------------
 REPO_URL="${REPO_URL:-https://github.com/alshawwaf/ubuntu-dokploy-ai.git}"
-AGENTIC_REPO_URL="${AGENTIC_REPO_URL:-https://github.com/alshawwaf/cp-agentic-mcp-playground.git}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/ubuntu-dokploy-ai}"
 STORE="${STORE:-/etc/dokploy-ai/secrets.env}"
 ANSWERS="${ANSWERS:-answers.env}"
@@ -958,6 +957,9 @@ while [ "$#" -gt 0 ]; do
     *) die "unknown argument: $1" ;;
   esac
 done
+# Deploy keys of the private repositories live next to the secrets store
+# (read by dokploy_automate.py).
+export DEPLOY_KEYS_DIR="$(dirname "$STORE")/deploy-keys"
 
 # Read a KEY=value from the answers file (used by install preflight AND uninstall).
 answers_value() {
@@ -1256,8 +1258,9 @@ PYCF
   step "Optional purges + final report"
   if [ "$PURGE_SECRETS" = "1" ]; then
     rm -f "$STORE"
+    rm -rf "$DEPLOY_KEYS_DIR"
     rmdir "$(dirname "$STORE")" 2>/dev/null || true
-    log "secrets store purged ($STORE)."
+    log "secrets store + deploy keys purged ($STORE, $DEPLOY_KEYS_DIR)."
   else
     log "secrets store kept: $STORE (a reinstall reuses the same passwords; --purge-secrets removes it)."
   fi
@@ -1810,28 +1813,24 @@ AUTHGATE
   fi
 fi   # ingress mode
 
+# Arguments every dokploy_automate.py call below shares.
+_da_common=( --url http://localhost:3000 --ip 127.0.0.1 --domain "$DOMAIN"
+  --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
+  --ssh-user root --ssh-private /root/.ssh/id_rsa --ssh-public /root/.ssh/id_rsa.pub
+  --config automation/dokploy_config.json --local-server --skip-harden )
+
 # ---------------------------------------------------------------------------
-# 8. Fetch the Agentic playground compose so that app can deploy.
+# 8. Private repositories: create the deploy key of every "private" app, check
+#    that GitHub accepts it, and fetch the Agentic playground with its key. This
+#    checkout is a local reference copy; Dokploy clones the app itself.
 # ---------------------------------------------------------------------------
 step "Agentic playground fetch"
-# Stable, install-form-independent location so a re-run reuses the same checkout
-# instead of cloning from scratch. $REPO_DIR differs between forms (curl|bash
-# lands under /opt; a local clone under its own parent), so keying the path off it
-# made a curl run miss a local run's checkout and re-clone. Pin it, then UPDATE in
-# place when it already exists rather than skip-or-reclone.
+# Stable, install-form-independent location, so a re-run updates the same
+# checkout in place instead of cloning from scratch.
 AGENTIC_DIR="${AGENTIC_DIR:-/opt/cp-agentic-mcp-playground}"
-if [ -d "$AGENTIC_DIR/.git" ]; then
-  log "Agentic playground already present — updating $AGENTIC_DIR"
-  _abranch="$(git -C "$AGENTIC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
-  git -C "$AGENTIC_DIR" fetch --depth 1 origin "$_abranch" >/dev/null 2>&1 \
-    && git -C "$AGENTIC_DIR" reset --hard FETCH_HEAD >/dev/null 2>&1 \
-    || warn "could not update Agentic playground; using the existing checkout."
-else
-  # Absent, or a partial/empty dir left by an interrupted clone — clear and clone.
-  [ -e "$AGENTIC_DIR" ] && rm -rf "$AGENTIC_DIR"
-  log "Cloning Agentic playground -> $AGENTIC_DIR"
-  git clone --depth 1 "$AGENTIC_REPO_URL" "$AGENTIC_DIR" || warn "could not clone Agentic playground; that app will be skipped."
-fi
+_stream python3 -u automation/dokploy_automate.py "${_da_common[@]}" \
+  --keys-only --checkout "CP Agentic MCP Playground=$AGENTIC_DIR" \
+  || warn "could not prepare the deploy keys of the private repositories (see the log)."
 [ -f "$AGENTIC_DIR/docker-compose.yml" ] && export AGENTIC_COMPOSE_PATH="$AGENTIC_DIR/docker-compose.yml"
 
 # ---------------------------------------------------------------------------
@@ -1864,10 +1863,6 @@ fi
 APPS_PHASE=1                       # from here on the dashboard is the live app board
 HUB_URL="https://hub.$DOMAIN"
 
-_da_common=( --url http://localhost:3000 --ip 127.0.0.1 --domain "$DOMAIN"
-  --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
-  --ssh-user root --ssh-private /root/.ssh/id_rsa --ssh-public /root/.ssh/id_rsa.pub
-  --config automation/dokploy_config.json --local-server --skip-harden )
 _vf_common=( --url http://localhost:3000 --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
   --config automation/dokploy_config.json --interval "${VERIFY_INTERVAL:-3}" --board )
 
@@ -1898,6 +1893,12 @@ _stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy -
 _stream_apps python3 -u automation/utils/verify_deployment.py "${_vf_common[@]}" \
   --tier all --timeout "${VERIFY_TIMEOUT:-2700}" || \
   warn "one or more apps did not come up in time — they may still be building; check the board and the Dokploy dashboard."
+
+# Private apps without access were skipped, not failed: repeat what is missing in
+# the summary. dokploy_automate.py removes the file once the key works.
+for _pending in "$DEPLOY_KEYS_DIR"/*.pending; do
+  if [ -f "$_pending" ]; then warn "$(cat "$_pending")"; fi
+done
 
 if [ "$INGRESS_MODE" = "tunnel" ]; then
   DOKPLOY_ACCESS="Dokploy dashboard : https://dokploy.$DOMAIN  (behind a Traefik basic-auth gate;
