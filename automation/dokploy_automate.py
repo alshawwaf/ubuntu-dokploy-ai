@@ -22,6 +22,8 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "paramiko"])
     import paramiko
 
+from firewall_rules import docker_user_lines, merge_after_rules
+
 print("DEBUG: Script started...")
 
 ROOT_DOMAIN = os.environ.get("ROOT_DOMAIN", "")
@@ -1104,31 +1106,7 @@ def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None
     # (default-route iface); overridable via WAN_IFACE for laptop/remote runs.
     wan_iface = os.environ.get("WAN_IFACE", "eth0")
 
-    after_rules = f"""#
-# rules.input-after
-#
-*filter
-:ufw-after-input - [0:0]
-:ufw-after-output - [0:0]
-:ufw-after-forward - [0:0]
-
--A ufw-after-input -p udp --dport 137 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 138 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 139 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 445 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 67 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 68 -j ufw-skip-to-policy-input
--A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
-
-# DOCKER-USER: block all direct external port access; force traffic through Traefik on 80/443.
-:DOCKER-USER - [0:0]
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i {wan_iface} -p tcp --dport 80 -j RETURN
--A DOCKER-USER -i {wan_iface} -p tcp --dport 443 -j RETURN
--A DOCKER-USER -i {wan_iface} -j DROP
-
-COMMIT
-"""
+    after_rules, _ = merge_after_rules("", docker_user_lines(wan_iface))
 
     fail2ban_jail = """[sshd]
 enabled  = true
@@ -1150,7 +1128,7 @@ findtime = 600
         "ufw allow 80/tcp",
         "ufw allow 443/tcp",
         # Write DOCKER-USER after.rules
-        f"cat > /etc/ufw/after.rules << 'AFTEREOF'\n{after_rules}\nAFTEREOF",
+        f"cat > /etc/ufw/after.rules << 'AFTEREOF'\n{after_rules}AFTEREOF",
         "ufw --force enable",
         # Write fail2ban jail
         f"cat > /etc/fail2ban/jail.local << 'JAILEOF'\n{fail2ban_jail}\nJAILEOF",

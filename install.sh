@@ -977,6 +977,25 @@ answers_value() {
   awk -F= -v k="^${key}=" '$0 ~ k {sub(/^[^=]*=/, ""); print; exit}' "$ANSWERS" | tr -d '[:space:]'
 }
 
+detect_wan_iface() {
+  ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
+}
+
+# Write the DOCKER-USER chain into ufw's after.rules and load it. Only the
+# DOCKER-USER lines of the file change (automation/firewall_rules.py). When ufw
+# refuses the result, the previous file comes back.
+UFW_AFTER_RULES="/etc/ufw/after.rules"
+apply_docker_user_rules() {
+  local bak="$UFW_AFTER_RULES.dokploy-ai.bak"
+  rm -f "$bak"
+  if [ -f "$UFW_AFTER_RULES" ]; then cp -p "$UFW_AFTER_RULES" "$bak" || return 1; fi
+  python3 automation/firewall_rules.py --wan-iface "$WAN_IFACE" \
+    --after-rules "$UFW_AFTER_RULES" || return 1
+  if ufw reload; then return 0; fi
+  if [ -f "$bak" ]; then cp -p "$bak" "$UFW_AFTER_RULES"; ufw reload || true; fi
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # Uninstall: full teardown of everything this installer put on the host.
 # Removes: every container, swarm state, docker volumes/networks (+ images
@@ -1382,11 +1401,8 @@ detect_public_ip() {
   [ -z "$ip" ] && ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   printf '%s' "$ip"
 }
-detect_wan_iface() {
-  ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
-}
 PUBLIC_IP="$(detect_public_ip)"
-WAN_IFACE="$(detect_wan_iface)"
+WAN_IFACE="${WAN_IFACE:-$(detect_wan_iface)}"
 [ -n "$PUBLIC_IP" ] || warn "could not determine public IP; DNS pre-check will be skipped."
 if [ -z "$WAN_IFACE" ]; then
   if [ "$SKIP_HARDEN" = "1" ]; then
@@ -1600,33 +1616,10 @@ UNIT
   log "Applying DOCKER-USER firewall chain (force all app ports through Traefik)"
   # INC-2026-03-31: containers published ports on 0.0.0.0, bypassing Traefik.
   # This chain drops direct external access to every Docker-published port;
-  # only traffic on 80/443 via $WAN_IFACE (and internal/loopback) is allowed.
-  cat > /etc/ufw/after.rules <<AFTEREOF
-#
-# rules.input-after
-#
-*filter
-:ufw-after-input - [0:0]
-:ufw-after-output - [0:0]
-:ufw-after-forward - [0:0]
-
--A ufw-after-input -p udp --dport 137 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 138 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 139 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 445 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 67 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 68 -j ufw-skip-to-policy-input
--A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
-
-:DOCKER-USER - [0:0]
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i $WAN_IFACE -p tcp --dport 80 -j RETURN
--A DOCKER-USER -i $WAN_IFACE -p tcp --dport 443 -j RETURN
--A DOCKER-USER -i $WAN_IFACE -j DROP
-
-COMMIT
-AFTEREOF
-  ufw reload || warn "ufw reload failed; check /etc/ufw/after.rules."
+  # only connections made to port 80/443 of this host on $WAN_IFACE (and
+  # internal/loopback traffic) pass.
+  apply_docker_user_rules \
+    || warn "the DOCKER-USER rules could not be applied; published container ports may be reachable. Check $UFW_AFTER_RULES and 'ufw reload'."
 
   log "Configuring fail2ban (sshd jail)"
   cat > /etc/fail2ban/jail.local <<'JAILEOF'
