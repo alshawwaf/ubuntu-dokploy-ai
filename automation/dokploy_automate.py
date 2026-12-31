@@ -73,7 +73,7 @@ def copy_env_file_to_remote(local_path, remote_ip, app_slug):
             print(f"Detected local execution. Copying {local_path} to {target_path}...")
             subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(target_path)], check=True)
             subprocess.run(["sudo", "cp", local_path, target_path], check=True)
-            subprocess.run(["sudo", "chmod", "644", target_path], check=True)
+            subprocess.run(["sudo", "chmod", "600", target_path], check=True)
         else:
             # SSH copy
             print(f"Using SCP to copy {local_path} to {target_path} on {remote_ip}...")
@@ -1540,7 +1540,7 @@ if __name__ == "__main__":
                 subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(target_path)], check=True)
                 subprocess.run(["sudo", "cp", local_path, target_path], check=True)
                 subprocess.run(["sudo", "chown", "root:root", target_path], check=True)
-                subprocess.run(["sudo", "chmod", "644", target_path], check=True)
+                subprocess.run(["sudo", "chmod", "600", target_path], check=True)
             else:
                 # Ensure remote directory exists
                 remote_dir = os.path.dirname(target_path)

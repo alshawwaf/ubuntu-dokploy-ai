@@ -1023,6 +1023,16 @@ confirm_wipe() {
   fi
 }
 
+# $1 = /etc/dokploy. Dokploy's setup can leave the folder writable, and the .env
+# files in it readable, for every local user. Dokploy, docker compose and this
+# installer work there as root, so neither is needed.
+tighten_dokploy_permissions() {
+  [ -d "$1" ] || return 0
+  chmod 755 "$1" || return 1
+  [ -d "$1/compose" ] || return 0
+  find "$1/compose" -mindepth 3 -maxdepth 3 -type f -path '*/code/.env' -exec chmod 600 {} +
+}
+
 detect_wan_iface() {
   ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
 }
@@ -1995,6 +2005,9 @@ _stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy $
 _stream_apps python3 -u automation/utils/verify_deployment.py "${_vf_common[@]}" \
   --tier all --timeout "${VERIFY_TIMEOUT:-2700}" || \
   warn "one or more apps did not come up in time — they may still be building; check the board and the Dokploy dashboard."
+
+# After the deployments: Dokploy writes each app's .env again when it deploys.
+tighten_dokploy_permissions /etc/dokploy || warn "could not restrict the permissions in /etc/dokploy."
 
 # Private apps without access were skipped, not failed: repeat what is missing in
 # the summary. dokploy_automate.py removes the file once the key works.

@@ -1,4 +1,4 @@
-"""The re-run guard of install.sh. Run with: python3 -m unittest discover -s tests"""
+"""The re-run guard and the file modes of install.sh. Run with: python3 -m unittest discover -s tests"""
 import os
 import re
 import shutil
@@ -73,6 +73,26 @@ class ConfirmWipeTest(unittest.TestCase):
 
     def test_no_domain(self):
         self.assertFalse(self.confirm(yes=1, domain=""))
+
+
+@unittest.skipUnless(BASH and os.name == "posix", "needs POSIX file modes")
+class PermissionsTest(unittest.TestCase):
+    def test_modes(self):
+        with tempfile.TemporaryDirectory() as root:
+            code = os.path.join(root, "dokploy", "compose", "hub-ab12", "code")
+            os.makedirs(os.path.join(code, "backend"))
+            files = {".env": 0o600, "docker-compose.yml": 0o644, "backend/.env": 0o644}
+            for name in files:
+                path = os.path.join(code, name)
+                open(path, "w").close()
+                os.chmod(path, 0o644)
+            os.chmod(os.path.join(root, "dokploy"), 0o777)
+            result = run(function("tighten_dokploy_permissions")
+                         + "tighten_dokploy_permissions dokploy\n", root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(os.stat(os.path.join(root, "dokploy")).st_mode & 0o777, 0o755)
+            for name, mode in files.items():
+                self.assertEqual(os.stat(os.path.join(code, name)).st_mode & 0o777, mode, name)
 
 
 if __name__ == "__main__":
