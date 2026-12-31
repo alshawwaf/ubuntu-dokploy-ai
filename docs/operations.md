@@ -14,6 +14,7 @@ Day-2 runbook for a deployed stack. For install/setup see the [README](../README
 - [SSH session died mid-install ("message authentication code incorrect")](#ssh-session-died-mid-install-message-authentication-code-incorrect)
 - [Whole board unreachable (every host 404/000, apps deployed fine)](#whole-board-unreachable-every-host-404000-apps-deployed-fine)
 - [Core apps missing after install (only the agentic apps present)](#core-apps-missing-after-install-only-the-agentic-apps-present)
+- [Private app skipped (deploy key missing)](#private-app-skipped-deploy-key-missing)
 - [Open WebUI can't reach Ollama](#open-webui-cant-reach-ollama)
 - [AI Guardrails settings database](#ai-guardrails-settings-database)
 - [AI Guardrails can't reach Ollama](#ai-guardrails-cant-reach-ollama)
@@ -71,7 +72,7 @@ sudo docker network rm <offending_net>
 sudo docker network prune -f
 ```
 
-Then redeploy the affected stack (or re-run the installer) so it recreates its network from the `10.x` pool.
+Then redeploy the affected stack (or re-run the installer with `--update`) so it recreates its network from the `10.x` pool.
 
 ## Ollama model management
 
@@ -149,7 +150,7 @@ PG=$(docker ps -qf name=dokploy-postgres | head -1)
 docker exec "$PG" psql -U dokploy -d dokploy -tAc "select host,count(*) from domain group by host having count(*)>1"
 ```
 
-Root cause was Dokploy's non-idempotent `domain.create` (each deploy added another domain row per host). Fixed in the automation by `sync_domains()`, which deletes then recreates exactly the configured set every deploy — so it also self-heals any duplicates. Re-running the installer (or a single `--app "<name>"` redeploy) converges the host back to one router set.
+Root cause was Dokploy's non-idempotent `domain.create` (each deploy added another domain row per host). Fixed in the automation by `sync_domains()`, which deletes then recreates exactly the configured set every deploy — so it also self-heals any duplicates. Re-running the installer with `--update` (or a single `--app "<name>"` redeploy) converges the host back to one router set.
 
 ## SSH session died mid-install ("message authentication code incorrect")
 
@@ -180,15 +181,32 @@ If every app deploys green but **no** host serves (local probe `curl -H "Host: h
 docker ps -a --format '{{.Names}}' | grep dokploy-traefik || echo MISSING
 ```
 
-An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, re-run the installer or create the container manually with the official shape (see `install.sh`, Dokploy platform step).
+An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, re-run the installer with `--update` or create the container manually with the official shape (see `install.sh`, Dokploy platform step).
 
 ## Core apps missing after install (only the agentic apps present)
 
-If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: the heavy wave now runs with `--no-purge` (adds to the core deployment instead of wiping it) and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh` — or deploy the heavy tier manually with `--no-purge`:
+If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: the heavy wave now runs with `--no-purge` (adds to the core deployment instead of wiping it) and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh --update` — or deploy the heavy tier manually with `--no-purge`:
 
 ```bash
 python3 automation/dokploy_automate.py <common args> --tier heavy --no-purge
 ```
+
+## Private app skipped (deploy key missing)
+
+The run summary says `<app> skipped: this host cannot read the private repository …`. Each `"private": true` app has its own read-only deploy key; print the public half, add it on the GitHub page named in the file, and re-run with `--update`:
+
+```bash
+sudo cat /etc/dokploy-ai/deploy-keys/<app>.pub
+```
+
+Test a key by hand (the last part of the message is GitHub's own answer):
+
+```bash
+sudo GIT_SSH_COMMAND="ssh -i /etc/dokploy-ai/deploy-keys/<app> -o IdentitiesOnly=yes" \
+  git ls-remote git@github.com:<owner>/<repo>.git HEAD
+```
+
+`Permission denied (publickey)` means the key is on no repository; `Repository not found` means it is on a different one. If GitHub answers "Key is already in use", the key was added to another repository: remove it there. The same key is the SSH key `deploy-key-<app>` in Dokploy; do not delete one without the other.
 
 ## Open WebUI can't reach Ollama
 

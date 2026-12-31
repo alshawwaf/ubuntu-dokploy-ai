@@ -73,7 +73,7 @@ Every app is published at its own `https://<app>.<DOMAIN>` subdomain via Traefik
 | App | URL | What it is |
 |---|---|---|
 | **Dev Hub** | `hub.<DOMAIN>` | macOS-desktop-style portal that ties the suite together and embeds each app in a window |
-| **CP Agentic MCP Playground** | `n8n.` · `chat.` · `flowise.` · `langflow.<DOMAIN>` | Build AI agents (n8n, Open WebUI, Flowise, Langflow) over Check Point MCP servers — Langfuse tracing at `trace.<DOMAIN>` |
+| **CP Agentic MCP Playground** | `n8n.` · `chat.` · `flowise.` · `langflow.<DOMAIN>` | Build AI agents (n8n, Open WebUI, Flowise, Langflow) over Check Point MCP servers — Langfuse tracing at `trace.<DOMAIN>` (private repo — see [Private repositories](#private-repositories)) |
 | **PolicyPilot** | `policypilot.<DOMAIN>` | Turn plain-language / ticket requests into safe Check Point access-policy changes |
 | **Drawbridge** | `dcsim.<DOMAIN>` | Datacenter Simulator serving Check Point / CloudGuard-format datacenter feeds for PoV demos |
 | **AI Guardrails Playground** | `guardrails.<DOMAIN>` | Test LLM prompt-injection / jailbreak guardrails across providers |
@@ -84,7 +84,7 @@ Every app is published at its own `https://<app>.<DOMAIN>` subdomain via Traefik
 | **Docs to Swagger** | `swagger.<DOMAIN>` | Convert Check Point API docs into browsable OpenAPI / Swagger |
 | **Identity Provider (IdP)** | `idp.<DOMAIN>` | SAML / SCIM Identity Provider simulator for SSO demos |
 | **OpenClaw** | `claw.<DOMAIN>` | Third-party agentic browser, embedded in the hub |
-| **Script Builder** | `scriptbuilder.<DOMAIN>` | Check Point script builder (private repo — see [Private repositories](#private-repositories-script-builder)) |
+| **Script Builder** | `scriptbuilder.<DOMAIN>` | Check Point script builder (not deployed by default — see [Private repositories](#private-repositories)) |
 | Ollama · PostgreSQL · Qdrant · Langfuse | *internal* | Backends for the agentic stack — never exposed to the internet |
 
 > [!TIP]
@@ -147,10 +147,25 @@ curl -fsSL https://raw.githubusercontent.com/alshawwaf/ubuntu-dokploy-ai/main/in
 
 **Good to know**
 
-- **Idempotent** — generated secrets persist and are reused, installs are guarded, firewall rules re-apply cleanly. Re-running redeploys the apps.
+- **Idempotent host setup** — generated secrets persist and are reused, installs are guarded, firewall rules re-apply cleanly. The apps are the exception: see the warning below.
 - **Self-updating** — piped runs refresh their on-disk clone (`/opt/ubuntu-dokploy-ai`) from `main` at startup; every run uses the latest installer.
 - **Everything is logged** — the live panel shows the tail; the full raw output of every command lands in `/var/log/dokploy-ai-install.log`.
 - **No `curl`?** `wget -qO- https://raw.githubusercontent.com/alshawwaf/ubuntu-dokploy-ai/main/install.sh | sudo bash -s -- --domain yourdomain.com`
+
+### Update a running host
+
+```bash
+sudo ./install.sh --update --domain yourdomain.com --ingress tunnel --answers /path/to/answers.env
+```
+
+`--update` redeploys every app from the latest commit of its branch **into the compose it already has**: nothing is deleted, so the Docker volumes (databases, workflows, model weights) stay. Three things to know first:
+
+- Dokploy empties an app's `code/` folder on every deploy, also from its own UI. Data that a compose keeps in a folder there instead of a volume (AI Guardrails `instance/`, Docs to Swagger `data/`, Flowise `flowise_data/`) is lost, so back it up.
+- Environment variables edited in the Dokploy UI are replaced by the rendered ones. Put your values in `answers.env`.
+- Nothing converts data: when an app's new version renames a volume or changes its database, migrate that app by hand.
+
+> [!CAUTION]
+> **A re-run without `--update` deletes the apps' data.** It is a clean slate: every compose in the Dokploy project is deleted **with its volumes** before the apps are deployed again.
 
 ---
 
@@ -181,9 +196,23 @@ For a home server or any NAT'd/CGNAT box with no reachable inbound ports. Full w
 > [!WARNING]
 > **Cert depth on the free plan:** Cloudflare's free Universal SSL covers the zone apex and **one** wildcard level (`yourdomain.com` + `*.yourdomain.com`). Pass the **zone apex** as `--domain`. A subdomain like `--domain ai.yourdomain.com` puts apps two levels deep, where the free cert does **not** reach — the installer warns you and names the zone to use.
 
-### Private repositories (Script Builder)
+### Private repositories
 
-Most apps clone from public HTTPS repos. **Script Builder** clones over SSH from a private repo, so it is **skipped by default** (a clear message, not a failure); every other app still deploys. To include it: print the box's key with `sudo cat /root/.ssh/id_rsa.pub`, add it on GitHub as a **read-only deploy key** (repo → Settings → Deploy keys), then re-run with `ALLOW_SSH_REPOS=1`.
+Most apps clone from public HTTPS repos. An app marked `"private": true` in [`dokploy_config.json`](automation/dokploy_config.json) — today **CP Agentic MCP Playground** — is cloned over SSH with its **own read-only deploy key** (GitHub refuses one deploy key on two repositories):
+
+1. The first run creates the key as the Dokploy SSH key `deploy-key-<app>` and writes it to `/etc/dokploy-ai/deploy-keys/`. The app is **skipped** (a clear message in the run summary, not a failure); every other app still deploys.
+2. Print the public half and open the GitHub page named in it:
+
+   ```bash
+   sudo cat /etc/dokploy-ai/deploy-keys/cp-agentic-mcp-playground.pub
+   ```
+
+   Add the `ssh-…` line there and leave **Allow write access** off.
+3. Re-run the installer with `--update`. It checks the access with `git ls-remote` and deploys the app.
+
+Existing keys are always reused, also after an uninstall (unless you pass `--purge-secrets`). To create the keys without deploying anything, run `dokploy_automate.py --keys-only`. An app that is already deployed keeps running while its key is missing; only `--clean` deletes it.
+
+**Script Builder** has an SSH URL but no `"private": true`, so it is **skipped by default**. To include it, add that field and follow the steps above, or register the box's own key (`sudo cat /root/.ssh/id_rsa.pub`) on GitHub and run with `ALLOW_SSH_REPOS=1`.
 
 ---
 
@@ -222,9 +251,9 @@ A fixed **14-step pipeline**, each step a row on the [live dashboard](#the-live-
 | 8 | **Loopback SSH key** | Generated + self-authorized so Dokploy manages the box over `127.0.0.1` with no external exposure. |
 | 9 | **Secrets & env rendering** | [`bootstrap_secrets.py`](automation/bootstrap_secrets.py) generates strong secrets into `/etc/dokploy-ai/secrets.env` (0600, reused every run) and renders every app `.env` from [`automation/envs/`](automation/envs/). |
 | 10 | **Cloudflare Tunnel ingress** | *(tunnel mode)* [`setup_tunnel.py`](automation/setup_tunnel.py) provisions `cloudflared`, the named tunnel, the proxied wildcard `CNAME`, and the systemd service; gates the Dokploy dashboard behind basic auth at `dokploy.<DOMAIN>`. |
-| 11 | **Agentic playground fetch** | Fetches [cp-agentic-mcp-playground](https://github.com/alshawwaf/cp-agentic-mcp-playground) to `/opt/cp-agentic-mcp-playground` — updated in place on re-runs, never re-cloned. |
+| 11 | **Agentic playground fetch** | Creates the deploy key of every [private app](#private-repositories) and checks its access, then fetches cp-agentic-mcp-playground with its key to `/opt/cp-agentic-mcp-playground` — a reference copy, updated in place on re-runs. The running app is the Dokploy compose of step 14. |
 | 12 | **DNS pre-check** | *(letsencrypt mode)* [`dns_precheck.py`](automation/dns_precheck.py) confirms the wildcard + every subdomain resolve; aborts with the exact record to add if not. |
-| 13 | **Core apps — hub + essentials** | [`dokploy_automate.py`](automation/dokploy_automate.py) registers the Dokploy admin and **triggers** the hub + lightweight apps. Dokploy deploys in submission order — **`https://hub.<DOMAIN>` is reachable in a couple of minutes**. |
+| 13 | **Core apps — hub + essentials** | Without `--update`, first deletes every compose in the project with its volumes. [`dokploy_automate.py`](automation/dokploy_automate.py) registers the Dokploy admin and **triggers** the hub + lightweight apps. Dokploy deploys in submission order — **`https://hub.<DOMAIN>` is reachable in a couple of minutes**. |
 | 14 | **AI stack — models + agentic bundle** | Queues the heavy tier right behind core (`--tier heavy --no-purge` — it *adds*, never clean-slates), then **one verification pass over the whole board**: every app must have running containers *and* actually serve. |
 
 ### Why installs are fast — prebuilt images
@@ -288,13 +317,12 @@ Copy [`answers.env.example`](answers.env.example) → `answers.env` (git-ignored
 | `AZURE_OPENAI_API_KEY` · `AZURE_OPENAI_ENDPOINT` · `AZURE_OPENAI_DEPLOYMENT` | recommended | Azure OpenAI is the default model behind every n8n agent |
 
 <details>
-<summary><b>Full key list</b> — Dokploy admin, LLM providers, Check Point MCP integrations, vSphere, …</summary>
+<summary><b>Full key list</b> — tunnel, LLM providers, Check Point MCP integrations, vSphere, …</summary>
 
 <br>
 
 | Key | When | Purpose |
 |---|---|---|
-| `DOKPLOY_ADMIN_EMAIL` / `DOKPLOY_ADMIN_PASSWORD` | optional | Override the Dokploy admin login (else generated + persisted) |
 | `CLOUDFLARE_TUNNEL_NAME` | tunnel, optional | Named tunnel to create/reuse (default `devhub`) |
 | `DOKPLOY_GATE_USER` / `DOKPLOY_GATE_PASSWORD` | tunnel, optional | Basic-auth for `dokploy.<DOMAIN>` (default `admin` / the Dokploy admin password) |
 | `OPENAI_API_KEY` · `GEMINI_API_KEY` · `ANTHROPIC_API_KEY` · `LAKERA_API_KEY` | optional | LLM / guardrail provider keys for the agentic + guardrails apps |
@@ -316,6 +344,10 @@ Three buckets, all handled for you:
 - **Generated** — DB passwords, JWT/encryption keys, admin passwords, gateway tokens: strong entropy, persisted to `/etc/dokploy-ai/secrets.env`, **reused on every re-run** so a redeploy never rotates a live database password out from under its database.
 - **Bring-your-own** — external provider keys from the table above.
 - **Derived** — hostnames and URLs built from `DOMAIN`.
+
+The deploy keys of [private repositories](#private-repositories) sit next to that store in `/etc/dokploy-ai/deploy-keys/` (private halves 0600).
+
+The Dokploy admin login is **not** read from `answers.env`: the e-mail is `--admin-email` or `DOKPLOY_ADMIN_EMAIL` in the environment, else `admin@<DOMAIN>`; the password is `--admin-password` or `DOKPLOY_ADMIN_PASSWORD`, else the stored one. If you changed either in the Dokploy UI, pass the current values on a re-run.
 
 No secret is ever written to a tracked file. Print the generated Dokploy admin password:
 
@@ -359,7 +391,7 @@ sudo ./install.sh --uninstall [--answers answers.env] [--yes] \
 | `--yes` | Skip the interactive `type "yes"` confirmation — **required** for non-interactive runs |
 | `--keep-images` | Keep Docker images + build cache — a reinstall reuses the local cache |
 | `--keep-models` | Keep the LLM weight volumes — the next install skips the multi-GB model downloads |
-| `--purge-secrets` | Delete the *generated* secrets store only — **never your answers file**; the next install regenerates all passwords |
+| `--purge-secrets` | Delete the *generated* secrets store and the deploy keys — **never your answers file**; the next install regenerates all passwords |
 | `--remove-docker` | `apt purge` the Docker engine and remove `/var/lib/docker` + `/var/lib/containerd` |
 | `--answers <file>` | Read (never modify or delete) Cloudflare credentials for the tunnel + DNS cleanup |
 
@@ -413,7 +445,8 @@ Applied on every install (unless `--skip-harden`):
 | `--skip-docker` | Don't install or reconfigure Docker — use the existing engine untouched |
 | `--skip-dns-check` | Deploy even if DNS isn't ready (ignored in tunnel mode) |
 | `--dns-warn-only` | Report DNS problems but continue |
-| `--clean` | Tear down the existing project/servers before redeploying |
+| `--update` | Update a running host in place: redeploy every app and delete nothing (see [Update a running host](#update-a-running-host)) |
+| `--clean` | Delete **every** Dokploy project with its volumes before redeploying |
 | `--plain` | Force plain numbered-step output |
 | `--big` | Double-width (2×) dashboard text, on terminals that support DEC double-width |
 | `--uninstall` | Full teardown mode (see [Uninstall](#uninstall)) |
@@ -441,6 +474,9 @@ Applied on every install (unless `--skip-harden`):
 | `--app <name>` | no | — | Only process this single app |
 | `--tier` | no | `all` | Deploy only `core`, `heavy`, or `all` (per-app `"tier"` in the config) |
 | `--no-purge` | no | off | Don't clean-slate the environment first — **required on the second/heavy wave**, otherwise it deletes the first wave's apps |
+| `--update` | no | off | Delete nothing (implies `--no-purge`) and redeploy each app into the compose it already has, matched by name, former name (`"formerly"` in the config) or domain |
+| `--keys-only` | no | off | Only create the deploy keys of the private apps and check their access |
+| `--checkout <app>=<dir>` | no | — | With `--keys-only`: also clone or update that private app's repository in `<dir>` |
 | `--skip-harden` | no | off | Skip the built-in `harden_server` step |
 | `--clean` | no | off | Fresh rebuild (delete project/servers first) |
 
@@ -455,7 +491,8 @@ Applied on every install (unless `--skip-harden`):
 |---|---|
 | `ROOT_DOMAIN` | Root domain (alternative to `--domain`) |
 | `INGRESS_MODE` | `letsencrypt` or `tunnel` (alternative to `--ingress`) |
-| `ALLOW_SSH_REPOS` | `1` includes private SSH-repo apps once a deploy key is registered |
+| `ALLOW_SSH_REPOS` | `1` includes apps with an SSH URL that are not marked `"private"`, cloned with the box's own key |
+| `DEPLOY_KEYS_DIR` | *(`dokploy_automate.py` only)* where the [deploy keys](#private-repositories) are kept (default `/etc/dokploy-ai/deploy-keys`) |
 | `WAN_IFACE` | Interface the `DOCKER-USER` chain guards |
 | `DOKPLOY_HOST_IP` | Host IP used for the AI Guardrails → Ollama URL and DNS check |
 | `DEV_HUB_COMPOSE_PATH` / `AGENTIC_COMPOSE_PATH` | Compose paths (rendered dev-hub / cloned agentic playground) |

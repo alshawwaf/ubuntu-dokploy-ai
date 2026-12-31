@@ -14,7 +14,7 @@ This platform is a self-contained, always-on demonstration environment that a Ch
 
 The mechanics are deliberately simple so the SE can focus on the story, not the plumbing:
 
-- **One-command install.** A single `curl … | sudo bash -- --domain yourdomain.com` turns a fresh Ubuntu 22.04/24.04 host into the full stack. The run is idempotent — re-running redeploys apps and never rotates a live secret out from under its database.
+- **One-command install.** A single `curl … | sudo bash -- --domain yourdomain.com` turns a fresh Ubuntu 22.04/24.04 host into the full stack. Re-running it with `--update` brings every app to its latest version, keeps the data, and never rotates a live secret out from under its database.
 - **Two ingress modes.** `letsencrypt` (default) issues per-subdomain TLS via Traefik + HTTP-01 for any host with public inbound `80/443`. `tunnel` uses a **Cloudflare Tunnel** for home labs, NAT, or CGNAT with no public inbound and no port-forwarding — useful when the demo box lives behind a corporate or residential firewall.
 - **A modern PaaS underneath.** [Dokploy](https://dokploy.com) manages application lifecycle; **Traefik** provides the reverse proxy and TLS; **Docker** runs every workload. Each app is reachable at a clean `https://<app>.<domain>` subdomain.
 - **A Docker MCP Gateway** fronts the fleet of Check Point MCP servers — roughly a dozen sidecars (the current build ships 13) exposing on the order of 180 tools spanning Quantum Management, Management Logs, Threat Emulation/Prevention, Reputation, HTTPS Inspection, Gaia, Harmony SASE, Spark, CPInfo analysis, and product documentation. The gateway aggregates them behind one authenticated endpoint so an agent connects once and reaches everything.
