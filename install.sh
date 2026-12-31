@@ -12,6 +12,12 @@
 # Dokploy installs are guarded, and firewall rules re-apply cleanly. Re-running
 # redeploys the apps from automation/dokploy_config.json.
 #
+# CAUTION: a plain re-run is a clean slate for the apps: it deletes every compose
+# in the Dokploy project WITH its volumes (databases, workflows, models) before it
+# deploys. To bring a running host to the latest versions and keep its data:
+#
+#   sudo ./install.sh --update --domain example.com [--ingress tunnel] [--answers answers.env]
+#
 # Order:  preflight -> firewall -> Docker+Dokploy -> self SSH key -> secrets
 #         -> DNS pre-check -> deploy (dokploy_automate.py) -> verify.
 #
@@ -43,6 +49,7 @@ SKIP_DOCKER="${SKIP_DOCKER:-0}"   # --skip-docker: don't install/reconfigure Doc
 SKIP_DNS_CHECK="${SKIP_DNS_CHECK:-0}"
 DNS_WARN_ONLY="${DNS_WARN_ONLY:-0}"
 CLEAN=""
+UPDATE=""   # --update: redeploy the apps in place, delete nothing
 
 # Ingress mode: letsencrypt (default, public inbound + HTTP-01) or tunnel
 # (Cloudflare Tunnel fronts the box; no public inbound needed).
@@ -944,6 +951,7 @@ while [ "$#" -gt 0 ]; do
     --dns-warn-only)   DNS_WARN_ONLY=1; shift ;;
     --ingress)         INGRESS_MODE="$2"; shift 2 ;;
     --clean)           CLEAN="--clean"; shift ;;
+    --update)          UPDATE="--update"; shift ;;
     --plain)           UI_RICH=0; shift ;;
     --big)             BIG=1; shift ;;
     --uninstall)       UNINSTALL=1; shift ;;
@@ -957,6 +965,7 @@ while [ "$#" -gt 0 ]; do
     *) die "unknown argument: $1" ;;
   esac
 done
+[ -z "$CLEAN" ] || [ -z "$UPDATE" ] || die "--update keeps everything, --clean deletes everything: use one of them."
 # Deploy keys of the private repositories live next to the secrets store
 # (read by dokploy_automate.py).
 export DEPLOY_KEYS_DIR="$(dirname "$STORE")/deploy-keys"
@@ -1296,6 +1305,7 @@ if [ "$UNINSTALL" = "1" ]; then
   run_uninstall
   exit 0
 fi
+[ -z "$UPDATE" ] || [ -d /etc/dokploy ] || die "--update needs a host that is already installed (/etc/dokploy not found)."
 
 # Resolve the domain early when the answers file sits in the caller's cwd, so
 # the banner shows it (the authoritative resolution below still runs post-cd).
@@ -1869,7 +1879,7 @@ _vf_common=( --url http://localhost:3000 --email "$ADMIN_EMAIL" --password "$ADM
 step "Core apps — hub + essentials"
 log "Deploying the hub + lightweight apps first, so $HUB_URL is reachable"
 log "in a couple of minutes; the heavy AI stack queues right behind them."
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN $UPDATE
 
 step "AI stack — models + agentic bundle"
 log "Queueing the LLM/agentic stack behind the core apps (Dokploy deploys in"
@@ -1884,7 +1894,7 @@ log "order, so the hub still comes up first), then verifying the whole board."
 # between them): Dokploy processes deployments in submission order, so the core
 # apps still build/pull first and the hub is up just as fast — but the heavy
 # wave no longer idles for the length of the core verification (~3-6 min saved).
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy --no-purge || \
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy --no-purge $UPDATE || \
   warn "heavy-tier deploy trigger reported an error — check the Dokploy dashboard."
 # ONE verify pass over the WHOLE board (every app, both tiers): the live board
 # shows the hub flip green early, and a core app that went missing (e.g. a
@@ -1942,6 +1952,7 @@ cat <<SUMMARY
   (Uninstall with --keep-models and the next install skips this entirely.)
 
   Any bring-your-own API keys you did not supply were reported above; add
-  them to answers.env and re-run this script to enable those integrations.
+  them to answers.env and re-run this script WITH --update to enable those
+  integrations (without it a re-run deletes the apps' data).
 ============================================================
 SUMMARY

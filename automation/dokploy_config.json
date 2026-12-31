@@ -36,6 +36,7 @@
   },
   {
     "name": "Threat Prevention Server",
+    "formerly": ["CP Demo Server"],
     "repo": "https://github.com/alshawwaf/cp_demo_server.git",
     "branch": "GA",
     "domain": "threat.{{DOMAIN}}",
@@ -45,6 +46,7 @@
   },
   {
     "name": "Identity Provider (IdP)",
+    "formerly": ["SAML IdP Simulator"],
     "repo": "https://github.com/alshawwaf/SAML_IDP_Simulator.git",
     "branch": "master",
     "domain": "idp.{{DOMAIN}}",

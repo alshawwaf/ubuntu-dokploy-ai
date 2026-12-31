@@ -526,6 +526,30 @@ def checkout_private_app(app, dest):
     return True
 
 
+def find_existing_compose(url, cookies, cfg, composes):
+    """The deployed compose that belongs to a config entry, or None.
+
+    By name; then by a name the entry had before ("formerly"); then by domain:
+    the compose that already serves one of the app's hosts. Without the last
+    two, a renamed entry would be deployed a second time next to itself, with
+    two routers for one host.
+    """
+    match = next((c for c in composes if c["name"] == cfg["name"]), None)
+    if match:
+        return match
+    former = {app_slug(n) for n in cfg.get("formerly", [])}
+    match = next((c for c in composes if app_slug(c["name"]) in former), None)
+    if match:
+        return match
+    hosts = {e["domain"] for e in cfg.get("exposures", [])} | {cfg.get("domain")}
+    for c in composes:
+        if "hosts" not in c:
+            c["hosts"] = {d.get("host") for d in get_compose_domains(url, cookies, c["composeId"])}
+        if (c["hosts"] & hosts) - {None}:
+            return c
+    return None
+
+
 def delete_all_services(url, cookies, env_id, keep=()):
     """Delete all services (apps and compose) in the environment using environment.one.
 
@@ -765,7 +789,7 @@ def create_compose(url, cookies, project_id, environment_id, name, server_id):
         return None
 
 
-def get_all_compose_ids(url, cookies, environment_id):
+def get_all_compose_ids(url, cookies, environment_id, strict=False):
     """Fetch all compose apps for a given environment.
 
     NOTE: `compose.all` does NOT exist on this Dokploy build — it 404s ("No
@@ -784,6 +808,8 @@ def get_all_compose_ids(url, cookies, environment_id):
         return [{"name": c["name"], "composeId": c["composeId"]}
                 for c in env.get("compose", [])]
     except Exception as e:
+        if strict:
+            raise
         print(f"Error fetching compose apps: {e}")
         return []
 
@@ -1445,6 +1471,12 @@ if __name__ == "__main__":
              "whole environment first, which would destroy a previously-deployed tier.",
     )
     parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Update a running host in place: delete nothing (implies --no-purge), and "
+             "redeploy each app into the compose it already has, in any project.",
+    )
+    parser.add_argument(
         "--keys-only",
         action="store_true",
         help="Only create the deploy keys of the private apps and check their access; deploy nothing.",
@@ -1459,6 +1491,10 @@ if __name__ == "__main__":
     parser.add_argument("--local-server", action="store_true", help="Deploy on the Dokploy host itself (serverId=null); skip remote server registration/SSH setup.")
 
     args = parser.parse_args()
+    if args.update and args.clean:
+        parser.error("--update keeps everything, --clean deletes everything: use one of them.")
+    if args.update:
+        args.no_purge = True
     url = args.url.rstrip("/")
     ip_address = args.ip or url.split("//")[-1].split(":")[0]
     root_domain = args.domain
@@ -1697,6 +1733,11 @@ if __name__ == "__main__":
         project_id = None
         env_id = None
 
+        if args.update and (not all_projects or any(not eids for _, eids, _ in all_projects)):
+            # An incomplete list would make deployed apps look new and deploy them twice.
+            print("Error: --update could not list the Dokploy projects and environments. Nothing was changed.")
+            sys.exit(1)
+
         if args.clean and all_projects:
             print(
                 f"Clean mode: Found {len(all_projects)} total projects. Deleting ALL to ensure fresh state..."
@@ -1776,7 +1817,15 @@ if __name__ == "__main__":
             print("--no-purge: keeping existing env services (adding this tier on top).")
 
         # Fetch existing apps in the environment
-        existing_apps = get_all_compose_ids(url, cookies, env_id)
+        if args.update:
+            try:
+                existing_apps = [c for _, eids, _ in all_projects for eid in eids
+                                 for c in get_all_compose_ids(url, cookies, eid, strict=True)]
+            except Exception as e:
+                print(f"Error: --update could not list the deployed apps ({e}). Nothing was changed.")
+                sys.exit(1)
+        else:
+            existing_apps = get_all_compose_ids(url, cookies, env_id)
         
         for cfg_raw in app_configs:
             cfg = replace_domain(cfg_raw)
@@ -1810,11 +1859,14 @@ if __name__ == "__main__":
                 continue
 
             # Check if exists
-            target_app = next((a for a in existing_apps if a["name"] == cfg["name"]), None)
+            if args.update:
+                target_app = find_existing_compose(url, cookies, cfg, existing_apps)
+            else:
+                target_app = next((a for a in existing_apps if a["name"] == cfg["name"]), None)
 
             if target_app:
                 cid = target_app["composeId"]
-                print(f"Using existing compose application: {cfg['name']} ({cid})")
+                print(f"Using existing compose application: {target_app['name']} ({cid}) for {cfg['name']}")
             else:
                 cid = create_compose(
                     url, cookies, project_id, env_id, cfg["name"], server_id

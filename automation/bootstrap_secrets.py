@@ -370,7 +370,7 @@ def main():
         print("\nBring-your-own keys NOT supplied (apps needing these will run degraded):")
         for k in sorted(missing_byo):
             print(f"  - {k}")
-        print("Add them to answers.env and re-run install.sh to enable those integrations.")
+        print("Add them to answers.env and re-run install.sh --update to enable those integrations.")
     if unknown_answers:
         print("\nWARNING: unrecognized answers.env key(s) — IGNORED, not applied "
               "(typo, or a key removed from the templates?):", file=sys.stderr)
