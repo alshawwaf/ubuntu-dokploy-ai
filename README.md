@@ -170,7 +170,7 @@ ubuntu-dokploy-ai
 python3 -m unittest discover -s tests
 ```
 
-There are 21 tests and they need no server. 13 cover the firewall rules, 8 cover `install.sh`: finding existing apps, the question before a deletion, and file permissions (skipped on Windows). Nothing tests what `--update`, `--wipe` and the deploy keys do inside Dokploy, and these new modes have **not yet run on a real server**. Try them on a server you can lose.
+There are 40 tests and they need no server. 13 cover the firewall rules and 13 cover `install.sh`: finding existing apps, the question before a deletion or an uninstall, and file permissions (skipped on Windows). 6 cover the generated key of the Dev Hub, and 8 cover the compose files the installer sends to Dokploy itself. Nothing tests what `--update`, `--wipe` and the deploy keys do inside Dokploy, and these new modes have **not yet run on a real server**. Try them on a server you can lose.
 
 ## Documentation
 

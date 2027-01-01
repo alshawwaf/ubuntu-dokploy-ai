@@ -105,10 +105,10 @@ You cannot combine `--update` with `--wipe` or `--clean`.
 > `--uninstall` deletes **every** container and volume on the server, also those of other software.
 
 ```bash
-sudo bash /opt/ubuntu-dokploy-ai/install.sh --uninstall --plain --answers /root/answers.env
+sudo bash /opt/ubuntu-dokploy-ai/install.sh --uninstall --answers /root/answers.env
 ```
 
-Type `yes` to confirm. Use `--plain`: the full-screen display hides the question. The one-line `curl` form cannot ask at all and stops unless you add `--yes`, which skips the question.
+The installer lists what it will remove and what it keeps, then asks. Type `yes` to confirm. The question comes before the full-screen display starts. Without a terminal, for example in a script, it stops unless you add `--yes`, which skips the question.
 
 | Option | Effect |
 |---|---|
@@ -130,7 +130,7 @@ Without the Cloudflare token the tunnel stays at Cloudflare, and `/etc/cloudflar
 This keeps the images and the AI models:
 
 ```bash
-sudo bash /opt/ubuntu-dokploy-ai/install.sh --uninstall --plain --keep-images --keep-models --answers /root/answers.env
+sudo bash /opt/ubuntu-dokploy-ai/install.sh --uninstall --keep-images --keep-models --answers /root/answers.env
 ```
 
 Then run the installation command from the [README](../README.md#set-it-up).

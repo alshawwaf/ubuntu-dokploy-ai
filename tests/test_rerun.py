@@ -75,6 +75,50 @@ class ConfirmWipeTest(unittest.TestCase):
         self.assertFalse(self.confirm(yes=1, domain=""))
 
 
+@unittest.skipUnless(BASH, "bash is not installed")
+class ConfirmUninstallTest(unittest.TestCase):
+    def confirm(self, answer=None, yes=0):
+        """answer=None: no terminal. Otherwise a file takes the place of /dev/tty.
+        Returns (confirmed, what the operator sees)."""
+        with tempfile.TemporaryDirectory() as root:
+            if answer is not None:
+                with open(os.path.join(root, "tty"), "w", newline="\n") as fh:
+                    fh.write(answer)
+            script = (f"ASSUME_YES={yes}\n"
+                      'die() { echo "$*" >&2; exit 1; }\n'
+                      + function("confirm_uninstall").replace("/dev/tty", "./tty")
+                      + "confirm_uninstall 'containers: 40   volumes: 30'\necho confirmed\n")
+            result = run(script, root)
+            return "confirmed" in result.stdout, result.stderr
+
+    def test_terminal(self):
+        self.assertTrue(self.confirm("yes\n")[0])
+        self.assertFalse(self.confirm("y\n")[0])
+        self.assertFalse(self.confirm("\n")[0])
+        self.assertFalse(self.confirm("")[0])
+
+    def test_the_question_names_what_goes(self):
+        seen = self.confirm("no\n")[1]
+        self.assertIn("containers: 40", seen)
+        self.assertIn('Type "yes"', seen)
+        self.assertIn("Nothing was removed", seen)
+
+    def test_no_terminal(self):
+        self.assertFalse(self.confirm()[0])
+        self.assertTrue(self.confirm(yes=1)[0])
+
+    def test_yes_on_the_command_line_asks_nothing(self):
+        confirmed, seen = self.confirm("no\n", yes=1)
+        self.assertTrue(confirmed)
+        self.assertEqual(seen, "")
+
+    def test_it_is_asked_before_the_display_starts(self):
+        with open(INSTALL, encoding="utf-8") as fh:
+            body = function("run_uninstall")
+        self.assertLess(body.index("confirm_uninstall "), body.index("ui_begin "))
+        self.assertNotIn("read -r _reply", body)
+
+
 @unittest.skipUnless(BASH and os.name == "posix", "needs POSIX file modes")
 class PermissionsTest(unittest.TestCase):
     def test_modes(self):

@@ -1049,6 +1049,33 @@ confirm_wipe() {
   fi
 }
 
+# Ask before --uninstall. $1 = what will be removed and kept, one item a line.
+# It runs BEFORE the full-screen display starts: the display sends the script's
+# own output to the run log, so a question asked after that is never seen and the
+# run seems to hang. With a terminal the operator types yes; without one, --yes
+# has to be on the command line.
+confirm_uninstall() {
+  local reply=""
+  [ "$ASSUME_YES" != "1" ] || return 0
+  printf '
+Uninstall on %s:
+%s
+It cannot be undone.
+' "$(hostname)" "$(printf '%s\n' "$1" | sed 's/^/  - /')" >&2
+  if { : </dev/tty; } 2>/dev/null; then
+    printf 'Type "yes" to remove all of the above: ' >&2
+    # Ignored job-control signals: from a background process group (curl | sudo
+    # bash) the read then fails instead of stopping the script forever.
+    trap '' TTIN TTOU
+    IFS= read -r reply 2>/dev/null </dev/tty \
+      || die "could not read the answer. Nothing was removed."
+    trap - TTIN TTOU
+    [ "$reply" = "yes" ] || die "the answer was not 'yes'. Nothing was removed."
+  else
+    die "no terminal to confirm on. Nothing was removed. Add --yes to uninstall without a question."
+  fi
+}
+
 # $1 = /etc/dokploy. Dokploy's setup can leave the folder writable, and the .env
 # files in it readable, for every local user. Dokploy, docker compose and this
 # installer work there as root, so neither is needed.
@@ -1116,9 +1143,6 @@ run_uninstall() {
   [ -n "$CLOUDFLARE_ACCOUNT_ID" ]  || CLOUDFLARE_ACCOUNT_ID="$(answers_value CLOUDFLARE_ACCOUNT_ID)"
   [ -n "$CLOUDFLARE_TUNNEL_NAME" ] || CLOUDFLARE_TUNNEL_NAME="$(answers_value CLOUDFLARE_TUNNEL_NAME)"
 
-  ui_begin "UNINSTALL" "UNINSTALL — full stack removal"
-
-  step "Inventory & confirmation"
   local n_containers=0 n_volumes=0 n_images=0
   if command -v docker >/dev/null 2>&1; then
     # `|| true` INSIDE each substitution: with the docker CLI present but the
@@ -1131,18 +1155,20 @@ run_uninstall() {
   TUNNEL_UUID=""
   [ -f /etc/cloudflared/config.yml ] && \
     TUNNEL_UUID="$(awk '/^tunnel:/{gsub(/["'"'"']/,"",$2); print $2; exit}' /etc/cloudflared/config.yml)"
-  log "containers: $n_containers   volumes: $n_volumes   images: $n_images$( [ "$KEEP_IMAGES" = "1" ] && echo ' (kept)' )"
-  log "dokploy dir: $( [ -d /etc/dokploy ] && echo present || echo absent )   cloudflared tunnel: ${TUNNEL_UUID:-none}"
-  log "kept: host hardening$( [ "$REMOVE_DOCKER" = "1" ] || echo ', Docker engine' )$( [ "$PURGE_SECRETS" = "1" ] || echo ", secrets store ($STORE)" )"
-  if [ "$ASSUME_YES" != "1" ]; then
-    if [ -t 0 ]; then
-      printf '  \033[1;33mType "yes" to remove ALL of the above from this host: \033[0m'
-      read -r _reply || die "aborted (EOF while reading confirmation)."
-      [ "$_reply" = "yes" ] || die "aborted (answer was not 'yes')."
-    else
-      die "refusing to uninstall non-interactively without --yes."
-    fi
-  fi
+  local inv_docker inv_host inv_kept
+  inv_docker="containers: $n_containers   volumes: $n_volumes   images: $n_images$( [ "$KEEP_IMAGES" = "1" ] && echo ' (kept)' )"
+  inv_host="dokploy dir: $( [ -d /etc/dokploy ] && echo present || echo absent )   cloudflared tunnel: ${TUNNEL_UUID:-none}"
+  inv_kept="kept: host hardening$( [ "$REMOVE_DOCKER" = "1" ] || echo ', Docker engine' )$( [ "$PURGE_SECRETS" = "1" ] || echo ", secrets store ($STORE)" )"
+
+  # The question comes first, on the plain terminal. Only then the display starts.
+  confirm_uninstall "$(printf '%s\n%s\n%s' "$inv_docker" "$inv_host" "$inv_kept")"
+
+  ui_begin "UNINSTALL" "UNINSTALL — full stack removal"
+
+  step "Inventory & confirmation"
+  log "$inv_docker"
+  log "$inv_host"
+  log "$inv_kept"
 
   step "Tearing down Docker Swarm"
   # Leave the swarm FIRST so it stops managing/respawning task containers. The
