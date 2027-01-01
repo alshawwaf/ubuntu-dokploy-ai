@@ -1,139 +1,122 @@
-# Cloudflare Tunnel ingress (`--ingress tunnel`)
+# Cloudflare Tunnel
 
-Use this mode when the host has **no reachable public inbound** — a home server, a
-box behind NAT/CGNAT, or anywhere you can't (or won't) forward ports `80`/`443`.
-Instead of Traefik answering inbound HTTP-01 challenges for Let's Encrypt, a
-[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-dials **outbound** to Cloudflare's edge; Cloudflare terminates TLS for free and
-forwards requests down the tunnel to Traefik.
+This page is for a server that cannot be reached from the internet, for example at home, in an office or behind the shared address of a provider.
 
-```bash
-sudo ./install.sh --domain yourdomain.com --ingress tunnel
-```
+A Cloudflare Tunnel is an outgoing connection from your server to Cloudflare. Visitors connect to Cloudflare, which handles the certificate and passes the request down the tunnel. You open no port in your router and need no public address.
 
-## What you need first
+## What you need
 
-1. **The domain on Cloudflare.** The zone's nameservers must point at Cloudflare
-   (free plan is fine). The installer creates DNS records via the API.
-2. **A Cloudflare API token** — create at
-   <https://dash.cloudflare.com/profile/api-tokens> with these scopes:
-   - `Account` → `Cloudflare Tunnel` → `Edit`
-   - `Zone` → `DNS` → `Edit`
-   - `Zone` → `Zone` → `Read`
-3. **Your Cloudflare account id** (Dashboard → any domain → Overview → API section).
+| Need | Why |
+|---|---|
+| Your **domain on Cloudflare** | Cloudflare must manage its DNS. The free plan is enough. |
+| A Cloudflare **API token** | The installer creates the tunnel and the DNS record with it |
+| Your Cloudflare **account ID** | It says in which account the tunnel belongs |
 
-Put both in `answers.env`:
+## Set it up
 
-```env
-DOMAIN=yourdomain.com
-CLOUDFLARE_API_TOKEN=<token>
-CLOUDFLARE_ACCOUNT_ID=<account-id>
-# optional:
-# CLOUDFLARE_TUNNEL_NAME=devhub
-# DOKPLOY_GATE_USER=admin
-# DOKPLOY_GATE_PASSWORD=<gate password>
-```
+1. Create a token on the [API tokens page](https://dash.cloudflare.com/profile/api-tokens) with these three permissions:
 
-`install.sh` also accepts these as environment variables or via the flag
-`--ingress tunnel`. It fails fast with a clear message if the token or account id
-is missing.
+   | Group | Permission | Level |
+   |---|---|---|
+   | Account | Cloudflare Tunnel | Edit |
+   | Zone | DNS | Edit |
+   | Zone | Zone | Read |
+2. On the server, create the answers file.
+   ```bash
+   sudo nano /root/answers.env
+   ```
+   Write these lines, without quotes and spaces:
+   ```env
+   DOMAIN=example.com
+   CLOUDFLARE_API_TOKEN=<token>
+   CLOUDFLARE_ACCOUNT_ID=<account id>
+   ```
+3. Let only root read it.
+   ```bash
+   sudo chmod 600 /root/answers.env
+   ```
+4. Run the installer.
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/alshawwaf/ubuntu-dokploy-ai/main/install.sh | sudo bash -s -- --domain example.com --ingress tunnel --answers /root/answers.env
+   ```
 
-## ⚠️ Domain depth and the free certificate
+Add `--ingress tunnel` to **every** later run too, for example with [`--update`](update-and-reinstall.md#update-a-running-host).
 
-Cloudflare's **free Universal SSL** covers only the zone apex and a **single**
-wildcard level:
+Three more lines are optional in the answers file: `CLOUDFLARE_TUNNEL_NAME` (default `devhub`), and `DOKPLOY_GATE_USER` with `DOKPLOY_GATE_PASSWORD` for the Dokploy page. If you run a second server in the same Cloudflare account, give its tunnel another name.
 
-```
-yourdomain.com          ✅ covered
-*.yourdomain.com        ✅ covered   →  app.yourdomain.com works
-*.ai.yourdomain.com     ❌ NOT covered →  app.ai.yourdomain.com fails the TLS handshake
-```
+## Use the main domain
 
-So pass the **zone apex** as `--domain` (apps land at `<app>.yourdomain.com`). If
-you pass a subdomain, the installer detects it — it looks up the parent zone via
-the API and **warns** that apps will be two levels deep and the free cert won't
-reach them, naming the zone you should use instead. To deploy deeper anyway,
-enable [Advanced Certificate Manager / Total TLS](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/)
-on the zone first.
+Cloudflare's free certificate covers the main domain and one level below it:
 
-## What the installer does (topology)
+| Address | Covered by the free certificate |
+|---|---|
+| `example.com` | Yes |
+| `hub.example.com` | Yes |
+| `hub.lab.example.com` | No: the browser shows a certificate error |
 
-[`automation/setup_tunnel.py`](../automation/setup_tunnel.py), run from step 7 of
-`install.sh` in tunnel mode:
+So pass `--domain example.com`, not `--domain lab.example.com`. If you pass a subdomain, the installer warns you and names the domain to use. To go deeper anyway, first turn on [Advanced Certificate Manager or Total TLS](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/) at Cloudflare.
 
-1. **Installs `cloudflared`** — downloads the official `.deb` for the host arch
-   (`amd64`/`arm64`) if not already present.
-2. **Creates (or reuses) a named tunnel** via the Cloudflare API. The tunnel
-   secret is generated locally and written to
-   `/etc/cloudflared/<uuid>.json` (mode `0600`). An existing tunnel of the same
-   name is reused when its local credentials file survives; otherwise it is
-   recreated so the secret can be re-obtained.
-3. **Writes `/etc/cloudflared/config.yml`** — a single wildcard ingress rule plus
-   a `404` catch-all:
+## What the installer does
 
+[`setup_tunnel.py`](../automation/setup_tunnel.py) runs in step 10 of `install.sh`:
+
+1. It installs `cloudflared`, Cloudflare's tunnel program, for `amd64` or `arm64`, if it is missing.
+2. It creates the tunnel, or uses an existing one with the same name if its key file is on this server. The key file is `/etc/cloudflared/<tunnel id>.json`, mode 600.
+3. It writes `/etc/cloudflared/config.yml`, which passes every name under the domain to Traefik:
    ```yaml
-   tunnel: <uuid>
-   credentials-file: /etc/cloudflared/<uuid>.json
+   tunnel: <tunnel id>
+   credentials-file: /etc/cloudflared/<tunnel id>.json
    ingress:
-     - hostname: "*.yourdomain.com"
+     - hostname: "*.example.com"
        service: http://localhost:80
      - service: http_status:404
    ```
+4. It creates or updates one DNS record at Cloudflare, a proxied `CNAME` for `*.example.com` that points to the tunnel.
+5. It installs the `cloudflared` service and starts it.
 
-4. **Upserts a proxied wildcard `CNAME`** `*.yourdomain.com` →
-   `<uuid>.cfargotunnel.com` (one record covers every current and future app).
-5. **Installs the `cloudflared` systemd service** (`systemctl enable --now
-   cloudflared`), running from the local config above.
+Then `install.sh` changes two files in `/etc/dokploy/traefik/dynamic/`:
 
-Then `install.sh` applies two Traefik dynamic-config tweaks (tunnel mode only):
+- **`middlewares.yml`**: normally Traefik sends every request on port 80 to port 443. The tunnel arrives on port 80, so this would go in circles. The installer replaces that rule with one that does nothing, and keeps the original as `middlewares.yml.orig`.
+- **`dokploy-auth.yml`**: publishes Dokploy at `https://dokploy.example.com` behind a sign-in. The user is `admin` and the password is the Dokploy password, unless you set your own.
 
-- **Redirect neutralization** (`/etc/dokploy/traefik/dynamic/tunnel-ingress.yml`) —
-  the tunnel forwards **plain HTTP** to Traefik on loopback `:80` (edge + tunnel
-  are already encrypted), so Traefik's default `:80`→`:443` redirect would loop
-  every app. The `redirect-to-https` middleware is redefined as a benign no-op
-  headers middleware.
-- **Dokploy access gate** (`/etc/dokploy/traefik/dynamic/dokploy-auth.yml`) —
-  publishes the dashboard at `https://dokploy.yourdomain.com` behind Traefik
-  basic-auth (`entryPoints: [web, websecure]`, **no** `tls:` key so it matches the
-  tunnel's plain `:80` hop). Credentials default to `admin` / the Dokploy admin
-  password.
+The last stretch, from `cloudflared` to Traefik, is plain HTTP but stays inside the server. Everything before it is encrypted.
 
-## Why plain HTTP on the loopback hop
+### When it refuses
 
-The obvious alternative — pointing the tunnel at Traefik's `:443` — needs
-`cloudflared`'s `noTLSVerify` (Traefik serves a default self-signed cert on
-loopback until a real cert exists). Forwarding to `:80` avoids disabling TLS
-verification entirely while keeping the link encrypted end to end: browser → **CF
-edge (TLS)** → **tunnel (encrypted)** → `cloudflared` → `localhost:80` (on-host
-loopback only).
+A tunnel can belong to another server that is running right now. The installer stops in two cases:
 
-## Verifying
+- The tunnel with this name has active connections, but its key file is not on this server.
+- The `*` record of the domain points to another tunnel.
+
+Choose another `CLOUDFLARE_TUNNEL_NAME` in the first case and another domain in the second. Only if you are sure that the tunnel is yours to take over, add `CLOUDFLARE_RECREATE_TUNNEL=true` to the answers file. The other server then loses its connection. Records for single names that point to other tunnels are never changed.
+
+## Check that it works
 
 ```bash
-# tunnel service up?
+# Is the tunnel program running?
 systemctl status cloudflared
 
-# tunnel registered + connectors healthy?
-cloudflared tunnel info <tunnel-name>
+# Does an app answer inside the server?
+curl -sI -H "Host: hub.example.com" http://localhost:80/
 
-# an app answers through Traefik on the loopback hop (expect 200/3xx, not a redirect loop):
-curl -sI -H "Host: hub.yourdomain.com" http://localhost:80/
+# Does the Dokploy page ask for a sign-in? Expect 401.
+curl -sI -H "Host: dokploy.example.com" http://localhost:80/
 
-# the Dokploy gate (expect 401 without creds, 200/302 with):
-curl -sI -H "Host: dokploy.yourdomain.com" http://localhost:80/
-curl -sI -u admin:<password> -H "Host: dokploy.yourdomain.com" http://localhost:80/
-
-# end to end from outside:
-curl -sI https://hub.yourdomain.com
+# Does the app answer from outside?
+curl -sI https://hub.example.com
 ```
 
-## Troubleshooting
+## If it goes wrong
 
-| Symptom | Likely cause / fix |
+| You see | What to do |
 |---|---|
-| TLS handshake fails only on `<app>.<sub>.<domain>` | Domain is two levels deep; free Universal SSL doesn't cover it. Use the zone apex as `--domain`, or enable ACM/Total TLS. |
-| Apps return a redirect loop / `ERR_TOO_MANY_REDIRECTS` | Redirect neutralization didn't apply. Confirm `tunnel-ingress.yml` exists and `docker restart dokploy-traefik` ran. |
-| `dokploy.<domain>` returns `404` | The gate router must have **no** `tls:` key (that makes it websecure-only and the tunnel's `:80` hop misses it). Check `dokploy-auth.yml`. |
-| `cloudflared` won't start | Check `/etc/cloudflared/config.yml` and the `<uuid>.json` credentials file exist and match; `journalctl -u cloudflared -e`. |
-| API error on setup | The token is missing a scope — needs Account>Cloudflare Tunnel>Edit, Zone>DNS>Edit, Zone>Zone>Read. The exact Cloudflare error is printed. |
-| Re-run created a second tunnel | It shouldn't — reuse is keyed on tunnel name + the local credentials file. If the creds file was deleted, the tunnel is recreated by design (the API won't re-reveal a secret). |
+| `tunnel mode needs CLOUDFLARE_API_TOKEN` | The installer did not find the value. Pass the answers file with its full path. |
+| `Cloudflare API error` | The message names the cause. Often the token lacks one of the three permissions. |
+| `no Cloudflare zone found` | The domain is not in this account, or the token may not read it. |
+| `has ... ACTIVE connector(s)` or `points at a FOREIGN tunnel` | See [When it refuses](#when-it-refuses). |
+| A certificate error on a long name | See [Use the main domain](#use-the-main-domain). |
+| `ERR_TOO_MANY_REDIRECTS` | The rule in `middlewares.yml` is still active. Run the installer again with `--update --ingress tunnel`. |
+| `dokploy.example.com` returns 404 | Check that `dokploy-auth.yml` exists and has no `tls:` line, then run `sudo docker restart dokploy-traefik`. |
+| `cloudflared` does not start | Read `sudo journalctl -u cloudflared -e`. The key file named in `config.yml` must exist. |
+
+[Back to the README](../README.md)

@@ -1,6 +1,6 @@
 # Operations & Troubleshooting
 
-Day-2 runbook for a deployed stack. For install/setup see the [README](../README.md).
+This page is for solving problems on a server where the suite already runs. To install it, see the [README](../README.md). Commands that start with `docker` need `sudo`, unless you are root.
 
 ## Contents
 
@@ -80,15 +80,15 @@ Then redeploy the affected stack (or re-run the installer with `--update`) so it
 
 Which models are pulled (and set as the Open WebUI default) is controlled by the agentic env file, not hardcoded. See `OLLAMA_MODELS` and `OPEN_WEBUI_DEFAULT_MODELS` in [`automation/envs/.env_agentic.example`](../automation/envs/.env_agentic.example). Shipped default:
 
-```
-OLLAMA_MODELS=gemma4:e2b,qwen3.5:9b,richardyoung/mythos-9b-unhinged-abliterated:latest,huihui_ai/deepseek-r1-abliterated:8b,qwen3-embedding:0.6b
+```env
+OLLAMA_MODELS=gemma4:e2b,qwen3.5:4b,nomic-embed-text
 OPEN_WEBUI_DEFAULT_MODELS=gemma4:e2b
 OLLAMA_MAX_LOADED_MODELS=2
 ```
 
-The pull is performed by the `ollama-pull-models-cpu` (or `gpu`) service in the [`cp-agentic-mcp-playground`](https://github.com/alshawwaf/cp-agentic-mcp-playground) compose. Set the variables to a comma-separated list to pull more.
+The pull is performed by the `ollama-pull-models-cpu` (or `gpu`) service in the [`cp-agentic-mcp-playground`](https://github.com/alshawwaf/cp-agentic-mcp-playground) compose. To change the list for good, edit the `.example` file in your own copy of this repository: see [Configuration](configuration.md#ai-models). The installer writes `.env_agentic` again on every run.
 
-**The install never waits for weights.** Model downloads are *triggered* during the deploy and continue in the background after the installer reports complete — the chat/agent apps are reachable immediately and start answering prompts once their model lands (10–20 min for the shipped set, bandwidth-depending). Watch progress with `docker logs -f ollama-pull-models-cpu`; a model appears in `ollama list` when it's ready. Uninstalling with `--keep-models` preserves the weight volume, so the next install's pull is a no-op.
+**The install never waits for weights.** Model downloads are *triggered* during the deploy and continue in the background after the installer reports complete — the chat/agent apps are reachable immediately and start answering prompts once their model lands. Watch progress with `docker logs -f ollama-pull-models-cpu`; a model appears in `ollama list` when it's ready. Uninstalling with `--keep-models` preserves the weight volume, so the next install's pull is a no-op.
 
 ```bash
 docker exec ollama-cpu ollama list          # list models
@@ -128,7 +128,7 @@ docker compose -p cp-agentic-mcp-playground-<suffix> --profile cpu up -d --no-de
 
 ## Traefik domain labels (404s)
 
-The agentic compose uses `{{DOMAIN}}` placeholders in Traefik labels, substituted at deploy time by the automation. If a router rule is literally `Host('chat.{{DOMAIN}}')` and Traefik returns 404, the compose was recreated from the raw file (e.g. after a `git pull`) without substitution:
+The current agentic compose reads the domain from `${DOMAIN}` in its `.env` file. Older copies had `{{DOMAIN}}` placeholders in the Traefik labels. If a router rule is literally `Host('chat.{{DOMAIN}}')` and Traefik returns 404, the compose was recreated from the raw file (e.g. after a `git pull`) without substitution:
 
 ```bash
 sed -i 's/{{DOMAIN}}/<YOUR_DOMAIN>/g' \
@@ -183,7 +183,7 @@ If every app deploys green but **no** host serves (local probe `curl -H "Host: h
 docker ps -a --format '{{.Names}}' | grep dokploy-traefik || echo MISSING
 ```
 
-An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, re-run the installer with `--update` or create the container manually with the official shape (see `install.sh`, Dokploy platform step).
+An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, run the installer again with `--update`.
 
 ## Swarm certificate expired (Dokploy does not start)
 
@@ -234,26 +234,22 @@ If the host cannot reach a time server, set the clock with `date -s` before you 
 
 ## An app port besides 80/443 is not reachable
 
-Ports such as syslog `5514` of Drawbridge are closed until a network is allowed ([README](../README.md#app-ports-for-the-lab-network)). `ufw allow 5514` does not help: Docker forwards the packets before those rules apply. See what is open:
+Ports such as syslog `5514` of Drawbridge are closed until a network is allowed ([Security](security.md#app-ports-for-the-lab-network)). `ufw allow 5514` does not help: Docker forwards the packets before those rules apply. See what is open:
 
 ```bash
 sudo iptables -L DOCKER-USER -n -v
 docker ps --format '{{.Names}}: {{.Ports}}' | grep 5514
 ```
 
-Each allowed network has one `ctorigdstport 5514` line per protocol above the `DROP` line. If they are missing, run `sudo ./install.sh --firewall-only --lab-cidrs <network>` and put the value in `answers.env`. If the counters of the `DROP` line rise instead, the sender's address is not in the networks you listed.
+Each allowed network has one `ctorigdstport 5514` line per protocol above the `DROP` line. If they are missing, run `sudo bash /opt/ubuntu-dokploy-ai/install.sh --firewall-only --lab-cidrs <network>` and put the value in `answers.env`. If the counters of the `DROP` line rise instead, the sender's address is not in the networks you listed.
 
 ## Core apps missing after install (only the agentic apps present)
 
-If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: nothing is deleted without `--wipe` or `--clean`, the heavy wave gets neither, and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh --update` — or deploy the core tier manually:
-
-```bash
-python3 automation/dokploy_automate.py <common args> --tier core
-```
+If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: nothing is deleted without `--wipe` or `--clean`, the heavy wave gets neither, and the final verify covers `--tier all`. If you see it on an older copy, update the copy and [run the installer with `--update`](update-and-reinstall.md#update-a-running-host).
 
 ## Private app skipped (deploy key missing)
 
-The run summary says `<app> skipped: this host cannot read the private repository …`. Each `"private": true` app has its own read-only deploy key; print the public half, add it on the GitHub page named in the file, and re-run with `--update`:
+The run summary says `<app> skipped: this host cannot read the private repository …`. Each `"private": true` app has its own read-only deploy key; print the public half, add it on the GitHub page named in the file, and run the installer again with `--update` ([all steps](private-repositories.md)):
 
 ```bash
 sudo cat /etc/dokploy-ai/deploy-keys/<app>.pub
@@ -344,3 +340,5 @@ The container must also join `dokploy-network` so Traefik can reach it:
 ```bash
 docker network connect dokploy-network <container_name>
 ```
+
+[Back to the README](../README.md)
