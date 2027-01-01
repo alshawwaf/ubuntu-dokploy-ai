@@ -36,6 +36,7 @@
   },
   {
     "name": "Threat Prevention Server",
+    "formerly": ["CP Demo Server"],
     "repo": "https://github.com/alshawwaf/cp_demo_server.git",
     "branch": "GA",
     "domain": "threat.{{DOMAIN}}",
@@ -45,6 +46,7 @@
   },
   {
     "name": "Identity Provider (IdP)",
+    "formerly": ["SAML IdP Simulator"],
     "repo": "https://github.com/alshawwaf/SAML_IDP_Simulator.git",
     "branch": "master",
     "domain": "idp.{{DOMAIN}}",
@@ -86,8 +88,12 @@
     "domain": "dcsim.{{DOMAIN}}",
     "service": "drawbridge",
     "port": 8000,
-    "envFile": "drawbridge",
-    "composePath": "./docker-compose.dokploy.yml"
+    "host_ports": [
+      {"port": 5514, "proto": "udp"},
+      {"port": 5514, "proto": "tcp"}
+    ],
+    "localCompose": "automation/drawbridge-compose.yml",
+    "envFile": "drawbridge"
   },
   {
     "name": "Dev Hub",
@@ -101,7 +107,8 @@
   {
     "name": "CP Agentic MCP Playground",
     "tier": "heavy",
-    "repo": "https://github.com/alshawwaf/cp-agentic-mcp-playground.git",
+    "repo": "git@github.com:alshawwaf/cp-agentic-mcp-playground.git",
+    "private": true,
     "envFile": "agentic",
     "service": "n8n",
     "exposures": [

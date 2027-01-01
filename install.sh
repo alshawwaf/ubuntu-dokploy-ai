@@ -8,9 +8,40 @@
 #
 # or clone the repo and run ./install.sh --domain example.com.
 #
-# It is idempotent: generated secrets are persisted and reused, package/Docker/
-# Dokploy installs are guarded, and firewall rules re-apply cleanly. Re-running
-# redeploys the apps from automation/dokploy_config.json.
+# The host setup is idempotent: generated secrets are persisted and reused,
+# package/Docker/Dokploy installs are guarded, and firewall rules re-apply cleanly.
+#
+# On a host that already has apps, a plain run stops and changes nothing. Choose:
+#
+#   sudo ./install.sh --update --domain example.com [--ingress tunnel] [--answers answers.env]
+#       Redeploy the apps in place and keep their data.
+#   sudo ./install.sh --wipe --domain example.com [...]
+#       Delete the apps of the Dokploy project WITH their data (databases,
+#       workflows, models), then deploy again. Asks you to type the domain.
+#   sudo ./install.sh --firewall-only [--lab-cidrs 192.0.2.0/24]
+#       Rewrite the rules for published container ports and nothing else.
+#
+# Options:
+#   --domain <d>          root domain (or ROOT_DOMAIN, or DOMAIN= in the answers file)
+#   --answers <file>      answers file (default answers.env)
+#   --ingress <mode>      letsencrypt (default) or tunnel
+#   --admin-email <e>     Dokploy admin e-mail (default admin@<domain>)
+#   --admin-password <p>  Dokploy admin password (default: generated and stored)
+#   --store <path>        secrets store (default /etc/dokploy-ai/secrets.env)
+#   --lab-cidrs <list>    IPv4 networks, comma-separated, that may reach the app
+#                         ports besides 80/443 ("host_ports" in dokploy_config.json);
+#                         also LAB_CIDRS= in the answers file. Default: closed.
+#   --firewall-only       apply only those port rules
+#   --update              update in place, delete nothing
+#   --wipe                delete the apps with their data first
+#   --clean               like --wipe, but for EVERY Dokploy project
+#   --yes-delete-data     confirms --wipe/--clean when no terminal is attached
+#   --skip-harden         no firewall, fail2ban or sshd changes
+#   --skip-docker         use the installed Docker as it is
+#   --skip-dns-check      deploy even if DNS is not ready
+#   --dns-warn-only       report DNS problems but continue
+#   --plain | --big       plain output | double-width dashboard
+#   -h, --help            this text
 #
 # Order:  preflight -> firewall -> Docker+Dokploy -> self SSH key -> secrets
 #         -> DNS pre-check -> deploy (dokploy_automate.py) -> verify.
@@ -32,7 +63,6 @@ set -Eeuo pipefail
 # Defaults / configuration (flags override; env vars are the fallback).
 # ---------------------------------------------------------------------------
 REPO_URL="${REPO_URL:-https://github.com/alshawwaf/ubuntu-dokploy-ai.git}"
-AGENTIC_REPO_URL="${AGENTIC_REPO_URL:-https://github.com/alshawwaf/cp-agentic-mcp-playground.git}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/ubuntu-dokploy-ai}"
 STORE="${STORE:-/etc/dokploy-ai/secrets.env}"
 ANSWERS="${ANSWERS:-answers.env}"
@@ -43,7 +73,10 @@ SKIP_HARDEN="${SKIP_HARDEN:-0}"
 SKIP_DOCKER="${SKIP_DOCKER:-0}"   # --skip-docker: don't install/reconfigure Docker (assume it's managed)
 SKIP_DNS_CHECK="${SKIP_DNS_CHECK:-0}"
 DNS_WARN_ONLY="${DNS_WARN_ONLY:-0}"
+LAB_CIDRS="${LAB_CIDRS:-}"   # networks that may reach the apps' "host_ports"; empty = closed
+FIREWALL_ONLY=0
 CLEAN=""
+UPDATE=""   # --update: redeploy the apps in place, delete nothing
 
 # Ingress mode: letsencrypt (default, public inbound + HTTP-01) or tunnel
 # (Cloudflare Tunnel fronts the box; no public inbound needed).
@@ -58,6 +91,8 @@ DOKPLOY_GATE_PASSWORD="${DOKPLOY_GATE_PASSWORD:-}"
 # Destructive-mode flags are deliberately NOT env-inheritable: only the explicit
 # command-line flags below can arm them.
 UNINSTALL=0
+WIPE=""             # --wipe: delete the apps of the project with their data, then deploy
+YES_DELETE_DATA=0   # --yes-delete-data: confirms --wipe/--clean when no terminal is attached
 ASSUME_YES=0
 KEEP_IMAGES=0
 KEEP_MODELS=0
@@ -940,11 +975,16 @@ while [ "$#" -gt 0 ]; do
     --admin-password)  ADMIN_PASSWORD="$2"; shift 2 ;;
     --store)           STORE="$2"; shift 2 ;;
     --skip-harden)     SKIP_HARDEN=1; shift ;;
+    --lab-cidrs)       LAB_CIDRS="$2"; shift 2 ;;
+    --firewall-only)   FIREWALL_ONLY=1; shift ;;
     --skip-docker)     SKIP_DOCKER=1; shift ;;
     --skip-dns-check)  SKIP_DNS_CHECK=1; shift ;;
     --dns-warn-only)   DNS_WARN_ONLY=1; shift ;;
     --ingress)         INGRESS_MODE="$2"; shift 2 ;;
     --clean)           CLEAN="--clean"; shift ;;
+    --update)          UPDATE="--update"; shift ;;
+    --wipe)            WIPE="--wipe"; shift ;;
+    --yes-delete-data) YES_DELETE_DATA=1; shift ;;
     --plain)           UI_RICH=0; shift ;;
     --big)             BIG=1; shift ;;
     --uninstall)       UNINSTALL=1; shift ;;
@@ -954,16 +994,120 @@ while [ "$#" -gt 0 ]; do
     --purge-secrets)   PURGE_SECRETS=1; shift ;;
     --remove-docker)   REMOVE_DOCKER=1; shift ;;
     -h|--help)
-      grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      # The comment block at the top of this file, without the #! line.
+      awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/, ""); print}' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+[ -z "$CLEAN$WIPE" ] || [ -z "$UPDATE" ] || die "--update keeps the apps' data, --wipe and --clean delete it: use one of them."
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  [ -z "$CLEAN$WIPE$UPDATE" ] && [ "$UNINSTALL" = 0 ] && [ "$SKIP_HARDEN" != 1 ] \
+    || die "--firewall-only changes nothing but the firewall: do not combine it with --update, --wipe, --clean, --uninstall or --skip-harden."
+fi
+# Deploy keys of the private repositories live next to the secrets store
+# (read by dokploy_automate.py).
+export DEPLOY_KEYS_DIR="$(dirname "$STORE")/deploy-keys"
 
 # Read a KEY=value from the answers file (used by install preflight AND uninstall).
 answers_value() {
   local key="$1"
   [ -f "$ANSWERS" ] || return 0
   awk -F= -v k="^${key}=" '$0 ~ k {sub(/^[^=]*=/, ""); print; exit}' "$ANSWERS" | tr -d '[:space:]'
+}
+
+# The apps Dokploy has on this host, one folder name per line ($1 = /etc/dokploy).
+# Nothing is printed on a fresh host, or when an install stopped before its first
+# deployment: such a run can simply be repeated.
+existing_apps() {
+  local d
+  for d in "$1"/compose/*/ "$1"/applications/*/; do
+    if [ -d "$d" ]; then basename "$d"; fi
+  done
+  return 0
+}
+
+# Ask before --wipe/--clean. With a terminal the operator types the domain;
+# without one, --yes-delete-data has to be on the command line.
+confirm_wipe() {
+  local apps="$1" reply="" scope="every app in the Dokploy project"
+  [ -z "$CLEAN" ] || scope="EVERY Dokploy project, also those this installer did not create,"
+  [ -n "$DOMAIN" ] || die "--wipe and --clean need the domain: pass --domain <domain>."
+  printf '\nThis deletes %s with its data (Docker volumes: databases, workflows, models) on %s.\nIt cannot be undone. Apps on this host now:\n%s\n' \
+    "$scope" "$(hostname)" "$(printf '%s\n' "${apps:-none}" | sed 's/^/  - /')" >&2
+  if { : </dev/tty; } 2>/dev/null; then
+    printf 'Type the domain (%s) to continue: ' "$DOMAIN" >&2
+    # Ignored job-control signals: from a background process group (curl | sudo
+    # bash) the read then fails instead of stopping the script forever.
+    trap '' TTIN TTOU
+    IFS= read -r reply 2>/dev/null </dev/tty \
+      || die "could not read the answer. Nothing was deleted. Run the installer from a file: sudo $INSTALL_DIR/install.sh ..."
+    trap - TTIN TTOU
+    [ "$reply" = "$DOMAIN" ] || die "the answer is not '$DOMAIN'. Nothing was deleted."
+  else
+    [ "$YES_DELETE_DATA" = 1 ] \
+      || die "no terminal to confirm on. Nothing was deleted. Add --yes-delete-data to delete the data without a question."
+  fi
+}
+
+# Ask before --uninstall. $1 = what will be removed and kept, one item a line.
+# It runs BEFORE the full-screen display starts: the display sends the script's
+# own output to the run log, so a question asked after that is never seen and the
+# run seems to hang. With a terminal the operator types yes; without one, --yes
+# has to be on the command line.
+confirm_uninstall() {
+  local reply=""
+  [ "$ASSUME_YES" != "1" ] || return 0
+  printf '
+Uninstall on %s:
+%s
+It cannot be undone.
+' "$(hostname)" "$(printf '%s\n' "$1" | sed 's/^/  - /')" >&2
+  if { : </dev/tty; } 2>/dev/null; then
+    printf 'Type "yes" to remove all of the above: ' >&2
+    # Ignored job-control signals: from a background process group (curl | sudo
+    # bash) the read then fails instead of stopping the script forever.
+    trap '' TTIN TTOU
+    IFS= read -r reply 2>/dev/null </dev/tty \
+      || die "could not read the answer. Nothing was removed."
+    trap - TTIN TTOU
+    [ "$reply" = "yes" ] || die "the answer was not 'yes'. Nothing was removed."
+  else
+    die "no terminal to confirm on. Nothing was removed. Add --yes to uninstall without a question."
+  fi
+}
+
+# $1 = /etc/dokploy. Dokploy's setup can leave the folder writable, and the .env
+# files in it readable, for every local user. Dokploy, docker compose and this
+# installer work there as root, so neither is needed.
+tighten_dokploy_permissions() {
+  [ -d "$1" ] || return 0
+  chmod 755 "$1" || return 1
+  [ -d "$1/compose" ] || return 0
+  find "$1/compose" -mindepth 3 -maxdepth 3 -type f -path '*/code/.env' -exec chmod 600 {} +
+}
+
+detect_wan_iface() {
+  ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
+}
+
+# Write the DOCKER-USER chain into ufw's after.rules and load it. Only the
+# DOCKER-USER lines of the file change (automation/firewall_rules.py). When ufw
+# refuses the result, the previous file comes back.
+UFW_AFTER_RULES="/etc/ufw/after.rules"
+host_ports_summary() {
+  python3 automation/firewall_rules.py --config automation/dokploy_config.json \
+    --lab-cidrs "$LAB_CIDRS" --summary
+}
+apply_docker_user_rules() {
+  local bak="$UFW_AFTER_RULES.dokploy-ai.bak"
+  rm -f "$bak"
+  if [ -f "$UFW_AFTER_RULES" ]; then cp -p "$UFW_AFTER_RULES" "$bak" || return 1; fi
+  python3 automation/firewall_rules.py --wan-iface "$WAN_IFACE" \
+    --config automation/dokploy_config.json --lab-cidrs "$LAB_CIDRS" \
+    --after-rules "$UFW_AFTER_RULES" || return 1
+  if ufw reload; then return 0; fi
+  if [ -f "$bak" ]; then cp -p "$bak" "$UFW_AFTER_RULES"; ufw reload || true; fi
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -999,9 +1143,6 @@ run_uninstall() {
   [ -n "$CLOUDFLARE_ACCOUNT_ID" ]  || CLOUDFLARE_ACCOUNT_ID="$(answers_value CLOUDFLARE_ACCOUNT_ID)"
   [ -n "$CLOUDFLARE_TUNNEL_NAME" ] || CLOUDFLARE_TUNNEL_NAME="$(answers_value CLOUDFLARE_TUNNEL_NAME)"
 
-  ui_begin "UNINSTALL" "UNINSTALL — full stack removal"
-
-  step "Inventory & confirmation"
   local n_containers=0 n_volumes=0 n_images=0
   if command -v docker >/dev/null 2>&1; then
     # `|| true` INSIDE each substitution: with the docker CLI present but the
@@ -1014,18 +1155,20 @@ run_uninstall() {
   TUNNEL_UUID=""
   [ -f /etc/cloudflared/config.yml ] && \
     TUNNEL_UUID="$(awk '/^tunnel:/{gsub(/["'"'"']/,"",$2); print $2; exit}' /etc/cloudflared/config.yml)"
-  log "containers: $n_containers   volumes: $n_volumes   images: $n_images$( [ "$KEEP_IMAGES" = "1" ] && echo ' (kept)' )"
-  log "dokploy dir: $( [ -d /etc/dokploy ] && echo present || echo absent )   cloudflared tunnel: ${TUNNEL_UUID:-none}"
-  log "kept: host hardening$( [ "$REMOVE_DOCKER" = "1" ] || echo ', Docker engine' )$( [ "$PURGE_SECRETS" = "1" ] || echo ", secrets store ($STORE)" )"
-  if [ "$ASSUME_YES" != "1" ]; then
-    if [ -t 0 ]; then
-      printf '  \033[1;33mType "yes" to remove ALL of the above from this host: \033[0m'
-      read -r _reply || die "aborted (EOF while reading confirmation)."
-      [ "$_reply" = "yes" ] || die "aborted (answer was not 'yes')."
-    else
-      die "refusing to uninstall non-interactively without --yes."
-    fi
-  fi
+  local inv_docker inv_host inv_kept
+  inv_docker="containers: $n_containers   volumes: $n_volumes   images: $n_images$( [ "$KEEP_IMAGES" = "1" ] && echo ' (kept)' )"
+  inv_host="dokploy dir: $( [ -d /etc/dokploy ] && echo present || echo absent )   cloudflared tunnel: ${TUNNEL_UUID:-none}"
+  inv_kept="kept: host hardening$( [ "$REMOVE_DOCKER" = "1" ] || echo ', Docker engine' )$( [ "$PURGE_SECRETS" = "1" ] || echo ", secrets store ($STORE)" )"
+
+  # The question comes first, on the plain terminal. Only then the display starts.
+  confirm_uninstall "$(printf '%s\n%s\n%s' "$inv_docker" "$inv_host" "$inv_kept")"
+
+  ui_begin "UNINSTALL" "UNINSTALL — full stack removal"
+
+  step "Inventory & confirmation"
+  log "$inv_docker"
+  log "$inv_host"
+  log "$inv_kept"
 
   step "Tearing down Docker Swarm"
   # Leave the swarm FIRST so it stops managing/respawning task containers. The
@@ -1256,8 +1399,9 @@ PYCF
   step "Optional purges + final report"
   if [ "$PURGE_SECRETS" = "1" ]; then
     rm -f "$STORE"
+    rm -rf "$DEPLOY_KEYS_DIR"
     rmdir "$(dirname "$STORE")" 2>/dev/null || true
-    log "secrets store purged ($STORE)."
+    log "secrets store + deploy keys purged ($STORE, $DEPLOY_KEYS_DIR)."
   else
     log "secrets store kept: $STORE (a reinstall reuses the same passwords; --purge-secrets removes it)."
   fi
@@ -1293,11 +1437,27 @@ if [ "$UNINSTALL" = "1" ]; then
   run_uninstall
   exit 0
 fi
+[ -z "$UPDATE" ] || [ -d /etc/dokploy ] || die "--update needs a host that is already installed (/etc/dokploy not found)."
 
 # Resolve the domain early when the answers file sits in the caller's cwd, so
 # the banner shows it (the authoritative resolution below still runs post-cd).
 [ -n "$DOMAIN" ] || DOMAIN="$(answers_value DOMAIN)"
-ui_begin "INSTALL · $INGRESS_MODE" "INSTALL — ingress: $INGRESS_MODE"
+[ -n "$LAB_CIDRS" ] || LAB_CIDRS="$(answers_value LAB_CIDRS)"
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  UI_RICH=0; STEP_TOTAL=2
+else
+  # Before anything changes: what happens to the apps that are already here?
+  EXISTING_APPS="$(existing_apps /etc/dokploy)"
+  if [ -n "$CLEAN$WIPE" ]; then
+    confirm_wipe "$EXISTING_APPS"
+  elif [ -n "$EXISTING_APPS" ] && [ -z "$UPDATE" ]; then
+    die "this host already has $(printf '%s\n' "$EXISTING_APPS" | wc -l | tr -d ' ') app(s) in /etc/dokploy. Nothing was changed. Choose one:
+  --update   redeploy the apps in place and keep their data
+  --wipe     delete the apps WITH their data, then deploy again"
+  fi
+fi
+if [ "$FIREWALL_ONLY" = 1 ]; then ui_begin "FIREWALL" "FIREWALL — container port rules only"
+else ui_begin "INSTALL · $INGRESS_MODE" "INSTALL — ingress: $INGRESS_MODE"; fi
 step "Preflight checks"
 
 # Locate the repo. When piped via curl|bash there is no local checkout, so clone.
@@ -1318,6 +1478,23 @@ else
 fi
 cd "$REPO_DIR"
 log "Working directory: $REPO_DIR"
+[ -n "$LAB_CIDRS" ] || LAB_CIDRS="$(answers_value LAB_CIDRS)"
+export LAB_CIDRS
+
+# --firewall-only: rewrite the DOCKER-USER chain and stop. The ufw rules, sshd,
+# Docker and the apps are not touched.
+if [ "$FIREWALL_ONLY" = 1 ]; then
+  step "Container port rules"
+  command -v ufw >/dev/null 2>&1 || die "ufw is not installed; run the installer first."
+  WAN_IFACE="${WAN_IFACE:-$(detect_wan_iface)}"
+  [ -n "$WAN_IFACE" ] || die "could not detect the WAN interface. Set WAN_IFACE=<iface> and re-run."
+  apply_docker_user_rules || die "the rules were not applied; see the message above."
+  ufw status | grep -q '^Status: active' \
+    || warn "ufw is not active: the rules are saved, but nothing enforces them until 'ufw enable'."
+  log "WAN interface: $WAN_IFACE. Open for everyone: 80/tcp, 443/tcp."
+  while IFS= read -r _line; do log "$_line"; done < <(host_ports_summary)
+  exit 0
+fi
 
 # Resolve the domain: flag > env > DOMAIN in answers.env.
 if [ -z "$DOMAIN" ] && [ -f "$ANSWERS" ]; then
@@ -1369,11 +1546,8 @@ detect_public_ip() {
   [ -z "$ip" ] && ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   printf '%s' "$ip"
 }
-detect_wan_iface() {
-  ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
-}
 PUBLIC_IP="$(detect_public_ip)"
-WAN_IFACE="$(detect_wan_iface)"
+WAN_IFACE="${WAN_IFACE:-$(detect_wan_iface)}"
 [ -n "$PUBLIC_IP" ] || warn "could not determine public IP; DNS pre-check will be skipped."
 if [ -z "$WAN_IFACE" ]; then
   if [ "$SKIP_HARDEN" = "1" ]; then
@@ -1384,6 +1558,9 @@ if [ -z "$WAN_IFACE" ]; then
 fi
 export DOKPLOY_HOST_IP="$PUBLIC_IP" WAN_IFACE
 log "Public IP: ${PUBLIC_IP:-unknown}   WAN interface: $WAN_IFACE"
+# Before anything is changed: this fails on a wrong LAB_CIDRS or host_ports entry.
+HOST_PORTS_INFO="$(host_ports_summary 2>&1)" || die "$HOST_PORTS_INFO"
+[ "$SKIP_HARDEN" != 1 ] || HOST_PORTS_INFO="not managed (--skip-harden)"
 
 # ---------------------------------------------------------------------------
 # 3. Firewall FIRST (INC-2026-03-24: a default-deny firewall alone would have
@@ -1482,6 +1659,22 @@ if ! docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx dokploy-traefik; 
 elif ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx dokploy-traefik; then
   log "dokploy-traefik exists but is stopped — starting it."
   docker start dokploy-traefik >/dev/null 2>&1 || warn "could not start dokploy-traefik."
+fi
+
+# Dokploy runs as services of a one-node Docker swarm. The node's certificate is
+# valid for 90 days and is renewed only while the node runs, so a host that is
+# off across the expiry cannot start those services again. Ask for 10 years. The
+# setting applies to the NEXT certificate: the current one keeps its date until
+# the node renews it, in the second half of its validity.
+if [ "$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null || true)" = "true" ]; then
+  if docker swarm update --cert-expiry 87600h >/dev/null 2>&1; then
+    _crt="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)/swarm/certificates/swarm-node.crt"
+    log "Swarm certificates: 10 years from the next renewal on. The current one is valid until $(openssl x509 -noout -enddate -in "$_crt" 2>/dev/null | cut -d= -f2 || true)."
+  else
+    warn "could not extend the swarm certificate lifetime. Run: docker swarm update --cert-expiry 87600h"
+  fi
+else
+  warn "this Docker is not a swarm manager; the swarm certificate lifetime was not changed."
 fi
 
 # ---------------------------------------------------------------------------
@@ -1587,33 +1780,10 @@ UNIT
   log "Applying DOCKER-USER firewall chain (force all app ports through Traefik)"
   # INC-2026-03-31: containers published ports on 0.0.0.0, bypassing Traefik.
   # This chain drops direct external access to every Docker-published port;
-  # only traffic on 80/443 via $WAN_IFACE (and internal/loopback) is allowed.
-  cat > /etc/ufw/after.rules <<AFTEREOF
-#
-# rules.input-after
-#
-*filter
-:ufw-after-input - [0:0]
-:ufw-after-output - [0:0]
-:ufw-after-forward - [0:0]
-
--A ufw-after-input -p udp --dport 137 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 138 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 139 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 445 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 67 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 68 -j ufw-skip-to-policy-input
--A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
-
-:DOCKER-USER - [0:0]
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i $WAN_IFACE -p tcp --dport 80 -j RETURN
--A DOCKER-USER -i $WAN_IFACE -p tcp --dport 443 -j RETURN
--A DOCKER-USER -i $WAN_IFACE -j DROP
-
-COMMIT
-AFTEREOF
-  ufw reload || warn "ufw reload failed; check /etc/ufw/after.rules."
+  # only connections made to port 80/443 of this host on $WAN_IFACE (and
+  # internal/loopback traffic) pass.
+  apply_docker_user_rules \
+    || warn "the DOCKER-USER rules could not be applied; published container ports may be reachable. Check $UFW_AFTER_RULES and 'ufw reload'."
 
   log "Configuring fail2ban (sshd jail)"
   cat > /etc/fail2ban/jail.local <<'JAILEOF'
@@ -1810,28 +1980,24 @@ AUTHGATE
   fi
 fi   # ingress mode
 
+# Arguments every dokploy_automate.py call below shares.
+_da_common=( --url http://localhost:3000 --ip 127.0.0.1 --domain "$DOMAIN"
+  --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
+  --ssh-user root --ssh-private /root/.ssh/id_rsa --ssh-public /root/.ssh/id_rsa.pub
+  --config automation/dokploy_config.json --local-server --skip-harden )
+
 # ---------------------------------------------------------------------------
-# 8. Fetch the Agentic playground compose so that app can deploy.
+# 8. Private repositories: create the deploy key of every "private" app, check
+#    that GitHub accepts it, and fetch the Agentic playground with its key. This
+#    checkout is a local reference copy; Dokploy clones the app itself.
 # ---------------------------------------------------------------------------
 step "Agentic playground fetch"
-# Stable, install-form-independent location so a re-run reuses the same checkout
-# instead of cloning from scratch. $REPO_DIR differs between forms (curl|bash
-# lands under /opt; a local clone under its own parent), so keying the path off it
-# made a curl run miss a local run's checkout and re-clone. Pin it, then UPDATE in
-# place when it already exists rather than skip-or-reclone.
+# Stable, install-form-independent location, so a re-run updates the same
+# checkout in place instead of cloning from scratch.
 AGENTIC_DIR="${AGENTIC_DIR:-/opt/cp-agentic-mcp-playground}"
-if [ -d "$AGENTIC_DIR/.git" ]; then
-  log "Agentic playground already present — updating $AGENTIC_DIR"
-  _abranch="$(git -C "$AGENTIC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
-  git -C "$AGENTIC_DIR" fetch --depth 1 origin "$_abranch" >/dev/null 2>&1 \
-    && git -C "$AGENTIC_DIR" reset --hard FETCH_HEAD >/dev/null 2>&1 \
-    || warn "could not update Agentic playground; using the existing checkout."
-else
-  # Absent, or a partial/empty dir left by an interrupted clone — clear and clone.
-  [ -e "$AGENTIC_DIR" ] && rm -rf "$AGENTIC_DIR"
-  log "Cloning Agentic playground -> $AGENTIC_DIR"
-  git clone --depth 1 "$AGENTIC_REPO_URL" "$AGENTIC_DIR" || warn "could not clone Agentic playground; that app will be skipped."
-fi
+_stream python3 -u automation/dokploy_automate.py "${_da_common[@]}" \
+  --keys-only --checkout "CP Agentic MCP Playground=$AGENTIC_DIR" \
+  || warn "could not prepare the deploy keys of the private repositories (see the log)."
 [ -f "$AGENTIC_DIR/docker-compose.yml" ] && export AGENTIC_COMPOSE_PATH="$AGENTIC_DIR/docker-compose.yml"
 
 # ---------------------------------------------------------------------------
@@ -1864,32 +2030,25 @@ fi
 APPS_PHASE=1                       # from here on the dashboard is the live app board
 HUB_URL="https://hub.$DOMAIN"
 
-_da_common=( --url http://localhost:3000 --ip 127.0.0.1 --domain "$DOMAIN"
-  --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
-  --ssh-user root --ssh-private /root/.ssh/id_rsa --ssh-public /root/.ssh/id_rsa.pub
-  --config automation/dokploy_config.json --local-server --skip-harden )
 _vf_common=( --url http://localhost:3000 --email "$ADMIN_EMAIL" --password "$ADMIN_PASSWORD"
   --config automation/dokploy_config.json --interval "${VERIFY_INTERVAL:-3}" --board )
 
 step "Core apps — hub + essentials"
 log "Deploying the hub + lightweight apps first, so $HUB_URL is reachable"
 log "in a couple of minutes; the heavy AI stack queues right behind them."
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier core $CLEAN $WIPE $UPDATE
 
 step "AI stack — models + agentic bundle"
 log "Queueing the LLM/agentic stack behind the core apps (Dokploy deploys in"
 log "order, so the hub still comes up first), then verifying the whole board."
-# --no-purge (and NO $CLEAN) is critical: this is the SECOND wave. A tier deploy
-# otherwise clean-slates the whole Dokploy environment before deploying — and
-# $CLEAN/--clean deletes every project — either of which would DESTROY the core
-# tier we just triggered. The heavy wave must only ADD to the existing core
-# deployment, so the clean-slate belongs to the core (first) wave alone.
+# NO $CLEAN and NO $WIPE here: this is the SECOND wave. Either would delete the
+# core tier that was just triggered. The heavy wave only ADDS to it.
 #
 # The heavy TRIGGER runs immediately after the core trigger (no verify barrier
 # between them): Dokploy processes deployments in submission order, so the core
 # apps still build/pull first and the hub is up just as fast — but the heavy
 # wave no longer idles for the length of the core verification (~3-6 min saved).
-_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy --no-purge || \
+_stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy $UPDATE || \
   warn "heavy-tier deploy trigger reported an error — check the Dokploy dashboard."
 # ONE verify pass over the WHOLE board (every app, both tiers): the live board
 # shows the hub flip green early, and a core app that went missing (e.g. a
@@ -1898,6 +2057,15 @@ _stream python3 automation/dokploy_automate.py "${_da_common[@]}" --tier heavy -
 _stream_apps python3 -u automation/utils/verify_deployment.py "${_vf_common[@]}" \
   --tier all --timeout "${VERIFY_TIMEOUT:-2700}" || \
   warn "one or more apps did not come up in time — they may still be building; check the board and the Dokploy dashboard."
+
+# After the deployments: Dokploy writes each app's .env again when it deploys.
+tighten_dokploy_permissions /etc/dokploy || warn "could not restrict the permissions in /etc/dokploy."
+
+# Private apps without access were skipped, not failed: repeat what is missing in
+# the summary. dokploy_automate.py removes the file once the key works.
+for _pending in "$DEPLOY_KEYS_DIR"/*.pending; do
+  if [ -f "$_pending" ]; then warn "$(cat "$_pending")"; fi
+done
 
 if [ "$INGRESS_MODE" = "tunnel" ]; then
   DOKPLOY_ACCESS="Dokploy dashboard : https://dokploy.$DOMAIN  (behind a Traefik basic-auth gate;
@@ -1931,6 +2099,9 @@ cat <<SUMMARY
 
   $DOKPLOY_ACCESS
 
+  App ports besides 80/443 (open them with --lab-cidrs, see the README):
+$(printf '%s\n' "$HOST_PORTS_INFO" | sed 's/^/    /')
+
   Show the admin password:  sudo awk -F= '/DOKPLOY_ADMIN_PASSWORD/{print \$2}' $STORE
 
   LLM models: the install does NOT wait for model weights — the download was
@@ -1941,6 +2112,7 @@ cat <<SUMMARY
   (Uninstall with --keep-models and the next install skips this entirely.)
 
   Any bring-your-own API keys you did not supply were reported above; add
-  them to answers.env and re-run this script to enable those integrations.
+  them to answers.env and re-run this script with --update to enable those
+  integrations.
 ============================================================
 SUMMARY

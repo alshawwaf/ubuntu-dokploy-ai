@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 832 470" width="832" height="470" role="img" aria-labelledby="t d">
+  <title id="t">Ubuntu Dokploy AI at a glance</title>
+  <desc id="d">Bento grid: what the installer does, its five modes and what each one deletes, what you bring, the one command, what you get, and six numbers from the code.</desc>
+  <style>
+    .sans { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; }
+    .tile { fill: #F6F8FA; stroke: #D0D7DE; stroke-width: 1; }
+    .inset { fill: #FFFFFF; stroke: #D0D7DE; stroke-width: 1; }
+    .ink { fill: #1F2328; }
+    .muted { fill: #59636E; }
+    .label { font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; font-size: 12px; letter-spacing: 1.2px; fill: #59636E; }
+    .cursor { animation: blink 1.2s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
+  </style>
+  <rect class="tile" x="0" y="0" width="548" height="190" rx="14"/>
+  <text class="label" x="28" y="38">INSTALLER  ·  UBUNTU SERVER  ·  DOKPLOY</text>
+  <text class="sans ink" x="28" y="92" font-size="34" font-weight="700">Ubuntu Dokploy AI</text>
+  <text class="sans muted" x="28" y="126" font-size="15">One command turns an empty Ubuntu server into a suite of</text>
+  <text class="sans muted" x="28" y="148" font-size="15">Check Point and AI demo apps, each at its own web address.</text>
+  <text class="sans muted" x="28" y="170" font-size="15">It makes the passwords and closes the unused ports.</text>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75">
+    <rect x="452" y="50" width="70" height="16" rx="5" stroke="#3B82F6"/><rect x="452" y="70" width="70" height="16" rx="5" stroke="#3B82F6"/><path d="M461 58h.01M461 78h.01" stroke="#22C55E" stroke-width="3"/><path d="M498 58h14M498 78h14M463 40v10M487 40v10M511 40v10" stroke="#59636E"/><rect x="456" y="26" width="14" height="14" rx="4" stroke="#14B8A6"/><rect x="480" y="26" width="14" height="14" rx="4" stroke="#8B5CF6"/><rect x="504" y="26" width="14" height="14" rx="4" stroke="#F59E0B"/>
+  </g>
+  <rect class="tile" x="560" y="0" width="272" height="190" rx="14"/>
+  <text class="label" x="584" y="38">THE MODES</text>
+  <rect x="584" y="57" width="26" height="14" rx="7" fill="#22C55E"/>
+  <text class="sans ink" x="622" y="68" font-size="14" font-weight="600">Install</text>
+  <text class="sans muted" x="706" y="68" font-size="13">first run</text>
+  <rect x="584" y="83" width="26" height="14" rx="7" fill="#3B82F6"/>
+  <text class="sans ink" x="622" y="94" font-size="14" font-weight="600">Update</text>
+  <text class="sans muted" x="706" y="94" font-size="13">keeps the data</text>
+  <rect x="584" y="109" width="26" height="14" rx="7" fill="#F59E0B"/>
+  <text class="sans ink" x="622" y="120" font-size="14" font-weight="600">Wipe</text>
+  <text class="sans muted" x="706" y="120" font-size="13">deletes the apps</text>
+  <rect x="584" y="135" width="26" height="14" rx="7" fill="#F43F5E"/>
+  <text class="sans ink" x="622" y="146" font-size="14" font-weight="600">Clean</text>
+  <text class="sans muted" x="706" y="146" font-size="13">every project</text>
+  <rect x="584" y="161" width="26" height="14" rx="7" fill="#F43F5E"/>
+  <text class="sans ink" x="622" y="172" font-size="14" font-weight="600">Uninstall</text>
+  <text class="sans muted" x="706" y="172" font-size="13">every container</text>
+  <rect class="tile" x="0" y="202" width="272" height="150" rx="14"/>
+  <text class="label" x="24" y="238">YOU BRING</text>
+  <g transform="translate(24 257) scale(0.83333)" fill="none" stroke="#3B82F6" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></g>
+  <text class="sans ink" x="54" y="272" font-size="14" font-weight="600">Ubuntu server</text>
+  <text class="mono muted" x="250" y="272" font-size="12" text-anchor="end">root or sudo</text>
+  <g transform="translate(24 287) scale(0.83333)" fill="none" stroke="#14B8A6" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></g>
+  <text class="sans ink" x="54" y="302" font-size="14" font-weight="600">A domain</text>
+  <text class="mono muted" x="250" y="302" font-size="12" text-anchor="end">one DNS record</text>
+  <g transform="translate(24 317) scale(0.83333)" fill="none" stroke="#F59E0B" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16.5 6.5l2.5 2.5M14 9l2 2"/></g>
+  <text class="sans ink" x="54" y="332" font-size="14" font-weight="600">An SSH key</text>
+  <text class="mono muted" x="250" y="332" font-size="12" text-anchor="end">to sign in</text>
+  <rect class="tile" x="284" y="202" width="264" height="150" rx="14"/>
+  <text class="label" x="308" y="238">ONE COMMAND</text>
+  <rect class="inset" x="300" y="254" width="232" height="58" rx="8"/>
+  <text class="mono ink" x="314" y="278" font-size="14"><tspan class="muted">&gt;</tspan> sudo bash install.sh</text>
+  <text class="mono ink" x="330" y="300" font-size="14">--domain example.com</text>
+  <rect class="cursor" x="505" y="289" width="8" height="14" fill="#22C55E"/>
+  <text class="sans muted" x="308" y="336" font-size="12">Docker  ·  Dokploy  ·  Traefik</text>
+  <rect class="tile" x="560" y="202" width="272" height="150" rx="14"/>
+  <text class="label" x="584" y="238">YOU GET</text>
+  <g transform="translate(584 257) scale(0.83333)" fill="none" stroke="#3B82F6" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></g>
+  <text class="sans ink" x="614" y="272" font-size="14" font-weight="600">Dev Hub</text>
+  <text class="mono muted" x="810" y="272" font-size="12" text-anchor="end">hub.example.com</text>
+  <g transform="translate(584 287) scale(0.83333)" fill="none" stroke="#14B8A6" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></g>
+  <text class="sans ink" x="614" y="302" font-size="14" font-weight="600">Apps</text>
+  <text class="mono muted" x="810" y="302" font-size="12" text-anchor="end">12 in the list</text>
+  <g transform="translate(584 317) scale(0.83333)" fill="none" stroke="#22C55E" stroke-width="2.1000" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 14.5v2"/></g>
+  <text class="sans ink" x="614" y="332" font-size="14" font-weight="600">Passwords</text>
+  <text class="mono muted" x="810" y="332" font-size="12" text-anchor="end">made for you</text>
+  <circle cx="278" cy="277" r="12" fill="#FFFFFF" stroke="#D0D7DE"/>
+  <path d="M274 272l5 5-5 5" fill="none" stroke="#1F2328" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="554" cy="277" r="12" fill="#FFFFFF" stroke="#D0D7DE"/>
+  <path d="M550 272l5 5-5 5" fill="none" stroke="#1F2328" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect class="tile" x="0.000" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="16.000" y="380" width="18" height="4" rx="2" fill="#22C55E"/>
+  <text class="sans ink" x="16.000" y="414" font-size="22" font-weight="700">1</text>
+  <text class="sans muted" x="16.000" y="436" font-size="12">command</text>
+  <text class="sans muted" x="16.000" y="452" font-size="12">on the server</text>
+  <rect class="tile" x="140.667" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="156.667" y="380" width="18" height="4" rx="2" fill="#3B82F6"/>
+  <text class="sans ink" x="156.667" y="414" font-size="22" font-weight="700">14</text>
+  <text class="sans muted" x="156.667" y="436" font-size="12">steps</text>
+  <text class="sans muted" x="156.667" y="452" font-size="12">check to verify</text>
+  <rect class="tile" x="281.333" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="297.333" y="380" width="18" height="4" rx="2" fill="#14B8A6"/>
+  <text class="sans ink" x="297.333" y="414" font-size="22" font-weight="700">12</text>
+  <text class="sans muted" x="297.333" y="436" font-size="12">apps in the list</text>
+  <text class="sans muted" x="297.333" y="452" font-size="12">10 on a first run</text>
+  <rect class="tile" x="422.000" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="438.000" y="380" width="18" height="4" rx="2" fill="#14B8A6"/>
+  <text class="sans ink" x="438.000" y="414" font-size="22" font-weight="700">15</text>
+  <text class="sans muted" x="438.000" y="436" font-size="12">web addresses</text>
+  <text class="sans muted" x="438.000" y="452" font-size="12">on your domain</text>
+  <rect class="tile" x="562.667" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="578.667" y="380" width="18" height="4" rx="2" fill="#F59E0B"/>
+  <text class="sans ink" x="578.667" y="414" font-size="22" font-weight="700">34</text>
+  <text class="sans muted" x="578.667" y="436" font-size="12">passwords, keys</text>
+  <text class="sans muted" x="578.667" y="452" font-size="12">made for you</text>
+  <rect class="tile" x="703.333" y="364" width="128.667" height="106" rx="14"/>
+  <rect x="719.333" y="380" width="18" height="4" rx="2" fill="#F43F5E"/>
+  <text class="sans ink" x="719.333" y="414" font-size="22" font-weight="700">3</text>
+  <text class="sans muted" x="719.333" y="436" font-size="12">open ports</text>
+  <text class="sans muted" x="719.333" y="452" font-size="12">22, 80 and 443</text>
+</svg>

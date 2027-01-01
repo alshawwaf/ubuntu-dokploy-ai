@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" width="56" height="56" role="img" aria-labelledby="t">
+  <title id="t">Task icon: start over</title>
+  <rect x="1" y="1" width="54" height="54" rx="14" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <g transform="translate(14 14) scale(1.16667)" fill="none" stroke="#F59E0B" stroke-width="1.71429" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5"/></g>
+</svg>

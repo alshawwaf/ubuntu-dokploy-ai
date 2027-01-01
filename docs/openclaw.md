@@ -1,6 +1,9 @@
-# OpenClaw Deployment — ai.alshawwaf.ca
+# OpenClaw
 
-Personal AI assistant gateway deployed on a self-hosted Ubuntu server managed by Dokploy.
+This page is for connecting browsers to OpenClaw, the AI assistant gateway, and for looking after it on the server.
+
+> [!NOTE]
+> These notes come from one server where OpenClaw was first set up by hand as `openclaw-prod`, with its own backup script. On a server set up by `install.sh`, Dokploy chooses the folder and volume names: find them with `sudo docker volume ls | grep openclaw` and use them in the commands below. The backup script in `/opt/backups` is not part of this repository.
 
 ---
 
@@ -8,8 +11,8 @@ Personal AI assistant gateway deployed on a self-hosted Ubuntu server managed by
 
 | | |
 |---|---|
-| **IP** | `203.0.113.10` |
-| **User** | `skunkyul` |
+| **IP** | `<SERVER_IP>` |
+| **User** | `<SSH_USER>` |
 | **PaaS** | Dokploy v0.29.7 |
 | **Reverse Proxy** | Traefik v3.6.7 |
 | **Network** | `dokploy-network` (used by all Traefik-routed services) |
@@ -21,9 +24,9 @@ Personal AI assistant gateway deployed on a self-hosted Ubuntu server managed by
 ### URLs
 | | |
 |---|---|
-| **Gateway (public)** | `https://claw.ai.alshawwaf.ca` |
-| **WebSocket** | `wss://claw.ai.alshawwaf.ca` |
-| **Health check** | `https://claw.ai.alshawwaf.ca/healthz` |
+| **Gateway (public)** | `https://claw.example.com` |
+| **WebSocket** | `wss://claw.example.com` |
+| **Health check** | `https://claw.example.com/healthz` |
 
 ### Docker Containers
 | Container | Image | Role |
@@ -57,7 +60,7 @@ Personal AI assistant gateway deployed on a self-hosted Ubuntu server managed by
       "token": "<OPENCLAW_GATEWAY_TOKEN>"
     },
     "controlUi": {
-      "allowedOrigins": ["https://claw.ai.alshawwaf.ca"]
+      "allowedOrigins": ["https://claw.example.com", "https://hub.example.com"]
     }
   },
   "agents": {
@@ -76,7 +79,7 @@ Personal AI assistant gateway deployed on a self-hosted Ubuntu server managed by
 
 ### Traefik Routing
 Traefik automatically picks up the gateway via Docker labels on `openclaw-gateway`:
-- `Host(claw.ai.alshawwaf.ca)` → container port `18789`
+- `Host(claw.example.com)` → container port `18789`
 - HTTP redirects to HTTPS
 - TLS certificate via Let's Encrypt (`letsencrypt` resolver)
 
@@ -94,7 +97,7 @@ When a new browser/client connects and shows **"pairing required"**:
 
 ```bash
 # SSH into the server
-ssh skunkyul@203.0.113.10
+ssh <SSH_USER>@<SERVER_IP>
 
 # List pending pairing requests
 docker run --rm \
@@ -117,13 +120,13 @@ docker run --rm \
 
 ## DevHub Integration
 
-OpenClaw is registered in the DevHub at `https://hub.ai.alshawwaf.ca` as an application card.
+OpenClaw is registered in the DevHub at `https://hub.example.com` as an application card.
 
 | Field | Value |
 |---|---|
 | **Name** | OpenClaw |
 | **Category** | AI Chat |
-| **URL** | `https://claw.ai.alshawwaf.ca` |
+| **URL** | `https://claw.example.com` |
 | **GitHub** | `https://github.com/openclaw/openclaw` |
 | **DB Record ID** | `36` |
 | **Icon** | `https://github.com/openclaw.png` |
@@ -145,7 +148,7 @@ curl -s -X PUT http://localhost:3001/api/apps/36 \
 
 ---
 
-## DevHub (hub.ai.alshawwaf.ca)
+## DevHub (hub.example.com)
 
 Custom app registry dashboard. Displays all deployed services as cards.
 
@@ -188,7 +191,7 @@ curl -s -X POST http://localhost:3001/api/apps/ \
   -d '{
     "name": "My App",
     "description": "Short description",
-    "url": "https://myapp.ai.alshawwaf.ca",
+    "url": "https://myapp.example.com",
     "github_url": "https://github.com/...",
     "category": "AI Chat",
     "icon": "https://example.com/logo.png",
@@ -202,12 +205,12 @@ curl -s -X POST http://localhost:3001/api/apps/ \
 
 ## DNS Records Required
 
-All services use the `*.ai.alshawwaf.ca` pattern pointing to `203.0.113.10`.
+All services use the `*.example.com` pattern pointing to `<SERVER_IP>`.
 
 | Subdomain | Service |
 |---|---|
-| `hub.ai.alshawwaf.ca` | DevHub |
-| `claw.ai.alshawwaf.ca` | OpenClaw Gateway |
+| `hub.example.com` | DevHub |
+| `claw.example.com` | OpenClaw Gateway |
 
 ---
 
@@ -329,7 +332,7 @@ cd /etc/dokploy/compose/openclaw-prod && docker compose restart
 docker logs openclaw-gateway --tail 50 -f
 
 # Test gateway health
-curl https://claw.ai.alshawwaf.ca/healthz
+curl https://claw.example.com/healthz
 
 # Edit OpenClaw config
 sudo nano /var/lib/docker/volumes/openclaw-prod_openclaw-config/_data/openclaw.json
@@ -347,4 +350,6 @@ OpenClaw's Control UI pairs **per device** — an unapproved browser shows "pair
 ./automation/openclaw-pair.sh url       # tokenized dashboard URL (skips pairing)
 ```
 
-`url` prints `https://claw.ai.alshawwaf.ca/#token=…` — an operator token that bypasses per-device pairing. Paste it into **dev-hub → OpenClaw → Edit App → Embed URL** (stored encrypted) so the OpenClaw window opens already-connected. The token grants operator access — it's printed to your terminal only, never committed; rotate with `openclaw devices rotate` if a link leaks. Override the domain with `OPENCLAW_PUBLIC_URL`.
+`url` prints `https://claw.example.com/#token=…` — an operator token that bypasses per-device pairing. Paste it into **dev-hub → OpenClaw → Edit App → Embed URL** (stored encrypted) so the OpenClaw window opens already-connected. The token grants operator access — it's printed to your terminal only, never committed; rotate with `openclaw devices rotate` if a link leaks. Set your own address first, because the script has another one built in: `OPENCLAW_PUBLIC_URL=https://claw.example.com ./automation/openclaw-pair.sh url`.
+
+[Back to the README](../README.md)

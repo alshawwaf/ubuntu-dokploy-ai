@@ -1,9 +1,10 @@
 services:
   idp:
+    # The image is built and published by the repository's own workflow. No build
+    # here: this file reaches Dokploy as a raw compose source, which has no clone
+    # to build from, and a build from the git URL ran on every deploy.
     image: ghcr.io/alshawwaf/saml_idp_simulator:latest
-    build:
-      context: https://github.com/alshawwaf/SAML_IDP_Simulator.git
-      dockerfile: Dockerfile
+    pull_policy: always
     container_name: idp
     restart: unless-stopped
     environment:

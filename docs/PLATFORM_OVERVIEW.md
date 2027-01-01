@@ -6,7 +6,7 @@
 
 ## Executive summary
 
-This platform is a self-contained, always-on demonstration environment that a Check Point Security Engineer stands up with a single command to run live Proof-of-Value and demo sessions for customers. On one hardened Ubuntu host it hosts roughly fifteen purpose-built applications — from agentic AI workflows that drive Check Point management over the Model Context Protocol (MCP), to identity, threat-prevention, and GenAI-guardrail demonstrations — each published at its own `https://<app>.<domain>` address. Rather than assembling a fragile demo from scratch for every meeting, the SE has a permanent, reproducible environment where customers can see AI and Check Point security working together, hands-on, in minutes.
+This platform is a self-contained, always-on demonstration environment that a Check Point Security Engineer stands up with a single command to run live Proof-of-Value and demo sessions for customers. On one hardened Ubuntu host it hosts about a dozen purpose-built applications — from agentic AI workflows that drive Check Point management over the Model Context Protocol (MCP), to identity, threat-prevention, and GenAI-guardrail demonstrations — each published at its own `https://<app>.<domain>` address. Rather than assembling a fragile demo from scratch for every meeting, the SE has a permanent, reproducible environment where customers can see AI and Check Point security working together, hands-on, in minutes.
 
 ---
 
@@ -14,14 +14,14 @@ This platform is a self-contained, always-on demonstration environment that a Ch
 
 The mechanics are deliberately simple so the SE can focus on the story, not the plumbing:
 
-- **One-command install.** A single `curl … | sudo bash -- --domain yourdomain.com` turns a fresh Ubuntu 22.04/24.04 host into the full stack. The run is idempotent — re-running redeploys apps and never rotates a live secret out from under its database.
+- **One-command install.** A single `curl … | sudo bash -s -- --domain example.com` turns a fresh Ubuntu host into the full stack. Re-running it with `--update` brings every app to its latest version, keeps the Docker volumes ([what an update can still lose](update-and-reinstall.md#what-an-update-can-still-lose)), and never rotates a live secret out from under its database.
 - **Two ingress modes.** `letsencrypt` (default) issues per-subdomain TLS via Traefik + HTTP-01 for any host with public inbound `80/443`. `tunnel` uses a **Cloudflare Tunnel** for home labs, NAT, or CGNAT with no public inbound and no port-forwarding — useful when the demo box lives behind a corporate or residential firewall.
 - **A modern PaaS underneath.** [Dokploy](https://dokploy.com) manages application lifecycle; **Traefik** provides the reverse proxy and TLS; **Docker** runs every workload. Each app is reachable at a clean `https://<app>.<domain>` subdomain.
 - **A Docker MCP Gateway** fronts the fleet of Check Point MCP servers — roughly a dozen sidecars (the current build ships 13) exposing on the order of 180 tools spanning Quantum Management, Management Logs, Threat Emulation/Prevention, Reputation, HTTPS Inspection, Gaia, Harmony SASE, Spark, CPInfo analysis, and product documentation. The gateway aggregates them behind one authenticated endpoint so an agent connects once and reaches everything.
 - **Agents with swappable LLMs.** The n8n agents default to Azure OpenAI and can be repointed at OpenAI, Anthropic, Google Gemini, AWS Bedrock, or a fully local **Ollama** model — the last making air-gapped, offline demos possible with no data leaving the box.
 - **Secrets handled for you.** Strong secrets are generated and persisted; bring-your-own provider keys are optional, and any you omit simply leave that integration gracefully disabled while everything else still deploys.
 - **Security grounded in real hardening.** `ufw` default-deny, a `DOCKER-USER` chain that forces all app traffic through Traefik, `fail2ban`, unattended upgrades, and always-on TLS verification to Check Point systems — a posture shaped by two real 2026 incidents on the lab host and documented in the repo's post-mortems.
-- **Data survives redeploys.** State lives in named Docker volumes and databases, so updating an app or rebuilding the box loses nothing.
+- **Data survives redeploys.** State lives in named Docker volumes and databases, so updating an app with `--update` keeps them. `--wipe`, `--clean` and `--uninstall` delete them.
 
 ---
 
@@ -42,7 +42,7 @@ The **CP Agentic MCP Playground** is the heart of the platform's AI story: a mul
 | **Flowise** (`flowise.<domain>`) | A low-code LLM-orchestration builder for assembling flows visually. |
 | **Langflow** (`langflow.<domain>`) | A visual AI flow builder for prototyping agent and RAG pipelines. |
 | **Ollama** (internal) | Local LLM runtime (CPU or NVIDIA GPU) for offline, no-data-egress demos. |
-| **AI-Infra-Guard** (`aig.<domain>`) | An AI red-teaming platform — MCP security scanning and jailbreak evaluation — for showing how AI systems themselves get attacked. |
+| **AI-Infra-Guard** (not in this repository's app list, so the installer gives it no address) | An AI red-teaming platform — MCP security scanning and jailbreak evaluation — for showing how AI systems themselves get attacked. |
 
 The **customer story**: an agent reads firewall logs, checks a reputation service, and proposes a policy change — in plain language, with a human approving the write. The **Check Point value** is that Check Point's own MCP servers expose real management, logging, threat, and Gaia capabilities as governed tools, so customers see agentic automation built on Check Point's actual API surface rather than a mock-up. (Supporting services — PostgreSQL, Ollama, and a Qdrant vector store for embeddings/RAG — run internally and are never exposed to the internet.)
 
@@ -117,3 +117,5 @@ The platform already tells the "AI *for* security" story well. The strategic fro
 ## Closing
 
 One host, one command, and a permanent environment where customers can watch AI and Check Point security operate together — and where the platform's next chapter is securing the very AI it now demonstrates.
+
+[Back to the README](../README.md)

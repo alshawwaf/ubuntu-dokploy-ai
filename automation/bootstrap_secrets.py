@@ -38,6 +38,7 @@ import sys
 #   password -> 24 chars, [A-Za-z0-9] only (URL- and .env-safe, no quoting)
 #   token    -> URL-safe base64, ~43 chars
 #   hex      -> 64 hex chars
+#   devhub_key -> "devhub_" + a token: the only form the Dev Hub accepts as an API key
 # ---------------------------------------------------------------------------
 GENERATABLE = {
     # CP Agentic MCP Playground
@@ -80,7 +81,7 @@ GENERATABLE = {
     # + the dev-hub compose). The producer seeds an API key from it; the n8n
     # importer builds a bearer credential from the same value.
     "PILOT_MCP_TOKEN": "token",
-    "DEVHUB_MCP_TOKEN": "token",
+    "DEVHUB_MCP_TOKEN": "devhub_key",
     # CP Script Builder (its env vars are literally SECRET_KEY / APP_PASSWORD)
     "SECRET_KEY": "hex",
     "APP_PASSWORD": "password",
@@ -125,7 +126,7 @@ BYO = {
     "COMPOSE_PROFILES",
 }
 
-# Keys consumed directly by install.sh (Dokploy admin + Cloudflare tunnel ingress) —
+# Keys consumed directly by install.sh (Dokploy admin, Cloudflare tunnel ingress, firewall) —
 # legitimate answers.env entries that bootstrap does not resolve. Listed here so the
 # unknown-key warning below treats them as known rather than flagging them as typos.
 INSTALL_KEYS = {
@@ -133,12 +134,23 @@ INSTALL_KEYS = {
     "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_TUNNEL_NAME",
     "CLOUDFLARE_RECREATE_TUNNEL",
     "DOKPLOY_GATE_USER", "DOKPLOY_GATE_PASSWORD",
+    "LAB_CIDRS",
 }
 
 _ENV_LINE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
 
+# The Dev Hub treats a bearer value as an API key only when it starts with this;
+# any other value is read as a sign-in token and refused with 401.
+DEVHUB_KEY_PREFIX = "devhub_"
+
+# Generated keys that must start with a fixed text to work at all.
+REQUIRED_PREFIX = {"DEVHUB_MCP_TOKEN": DEVHUB_KEY_PREFIX}
+
+
 def gen(kind):
+    if kind == "devhub_key":
+        return DEVHUB_KEY_PREFIX + secrets.token_urlsafe(32)
     if kind == "password":
         alphabet = string.ascii_letters + string.digits
         return "".join(secrets.choice(alphabet) for _ in range(24))
@@ -231,12 +243,18 @@ def resolve(domain, answers_path, store_path):
         # Precedence: explicit operator value (answers/env) rotates the store and
         # wins; otherwise reuse the persisted value; otherwise generate a new one.
         supplied = answers.get(key) or os.environ.get(key)
+        prefix = REQUIRED_PREFIX.get(key)
         if supplied:
+            if prefix and not supplied.startswith(prefix):
+                print(f"WARNING: {key} does not start with {prefix}; the app that "
+                      "checks it will refuse it. Used as given.", file=sys.stderr)
             resolved[key] = supplied
             store[key] = supplied
-        elif store.get(key):
+        elif store.get(key) and not (prefix and not store[key].startswith(prefix)):
             resolved[key] = store[key]
         else:
+            # Also reached by a stored value without its required start: it was
+            # made by an earlier version and never worked, so nothing depends on it.
             resolved[key] = gen(kind)
             store[key] = resolved[key]
             newly_generated += 1
@@ -370,7 +388,7 @@ def main():
         print("\nBring-your-own keys NOT supplied (apps needing these will run degraded):")
         for k in sorted(missing_byo):
             print(f"  - {k}")
-        print("Add them to answers.env and re-run install.sh to enable those integrations.")
+        print("Add them to answers.env and re-run install.sh --update to enable those integrations.")
     if unknown_answers:
         print("\nWARNING: unrecognized answers.env key(s) — IGNORED, not applied "
               "(typo, or a key removed from the templates?):", file=sys.stderr)

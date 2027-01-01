@@ -4,7 +4,10 @@ import sys
 import subprocess
 import json
 import os
+import re
 import shlex
+import shutil
+import urllib.parse
 
 # Ensure requests and paramiko are installed
 try:
@@ -18,6 +21,8 @@ try:
 except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "paramiko"])
     import paramiko
+
+from firewall_rules import docker_user_lines, host_ports, merge_after_rules, parse_cidrs
 
 print("DEBUG: Script started...")
 
@@ -68,7 +73,7 @@ def copy_env_file_to_remote(local_path, remote_ip, app_slug):
             print(f"Detected local execution. Copying {local_path} to {target_path}...")
             subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(target_path)], check=True)
             subprocess.run(["sudo", "cp", local_path, target_path], check=True)
-            subprocess.run(["sudo", "chmod", "644", target_path], check=True)
+            subprocess.run(["sudo", "chmod", "600", target_path], check=True)
         else:
             # SSH copy
             print(f"Using SCP to copy {local_path} to {target_path} on {remote_ip}...")
@@ -329,8 +334,229 @@ def setup_ssh_and_server(
         return None
 
 
-def delete_all_services(url, cookies, env_id):
-    """Delete all services (apps and compose) in the environment using environment.one."""
+# ---------------------------------------------------------------------------
+# Private GitHub repositories. An app marked "private": true in the config is
+# cloned over SSH with its OWN read-only deploy key: GitHub refuses the same
+# deploy key on two repositories, so there is one key per private repository.
+# The key is a Dokploy SSH key (Dokploy does the cloning); a copy lives next to
+# the secrets store, so it survives an uninstall and is never regenerated.
+# ---------------------------------------------------------------------------
+def deploy_keys_dir():
+    """Directory for the deploy keys: DEPLOY_KEYS_DIR (set by install.sh), else
+    /etc/dokploy-ai/deploy-keys, else (not root, e.g. a laptop) the home dir."""
+    path = os.environ.get("DEPLOY_KEYS_DIR") or "/etc/dokploy-ai/deploy-keys"
+    try:
+        os.makedirs(path, exist_ok=True)
+        if os.access(path, os.W_OK):
+            return path
+    except OSError:
+        pass
+    path = os.path.expanduser("~/.dokploy-ai/deploy-keys")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def app_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def parse_github_repo(repo_url):
+    """(owner, repo) of a GitHub HTTPS or SSH URL, or None."""
+    m = re.match(
+        r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([^/]+)/([^/]+?)(?:\.git)?/?$", repo_url or "")
+    return m.groups() if m else None
+
+
+def ensure_deploy_key(url, cookies, org_id, key_name, key_path):
+    """Return the sshKeyId of the Dokploy SSH key `key_name`, creating it once.
+
+    Order: the key Dokploy already has > the copy on this host (Dokploy was
+    reinstalled) > a new key. Writes the private half to `key_path` (0600) and
+    returns (sshKeyId, public_key).
+
+    Uses requests directly, not request_with_retry(): that helper prints the
+    start of every response body, and these responses carry private keys.
+    """
+    def trpc(method, proc, payload=None):
+        if method == "GET":
+            q = urllib.parse.quote(json.dumps({"0": {"json": payload}}))
+            r = requests.get(f"{url}/api/trpc/{proc}?batch=1&input={q}", cookies=cookies, timeout=30)
+        else:
+            r = requests.post(f"{url}/api/trpc/{proc}?batch=1", json={"0": {"json": payload}},
+                              cookies=cookies, timeout=60)
+        if r.status_code != 200:
+            raise RuntimeError(f"Dokploy answered HTTP {r.status_code} to {proc}")
+        return (r.json()[0]["result"].get("data") or {}).get("json")
+
+    def find():
+        return next((k for k in trpc("GET", "sshKey.all") if k["name"] == key_name), None)
+
+    record = find()
+    if not record:
+        if os.path.exists(key_path) and os.path.exists(key_path + ".pub"):
+            print(f"Registering the existing deploy key {key_path} in Dokploy as '{key_name}'...")
+            with open(key_path, "r") as f:
+                private_key = f.read()
+            with open(key_path + ".pub", "r") as f:
+                public_key = next(line.strip() for line in f if line.startswith("ssh-"))
+        else:
+            print(f"Generating deploy key '{key_name}' in Dokploy...")
+            pair = trpc("POST", "sshKey.generate", {})
+            private_key = pair["privateKey"]
+            public_key = " ".join(pair["publicKey"].split()[:2] + [key_name])
+        trpc("POST", "sshKey.create", {
+            "name": key_name,
+            "description": "Read-only GitHub deploy key (ubuntu-dokploy-ai)",
+            "privateKey": private_key,
+            "publicKey": public_key,
+            "organizationId": org_id,
+        })
+        record = find()
+        if not record:
+            raise RuntimeError(f"Dokploy did not store the SSH key '{key_name}'")
+
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", newline="\n") as f:
+        f.write(record["privateKey"].rstrip("\n") + "\n")
+    os.chmod(key_path, 0o600)
+    return record["sshKeyId"], record["publicKey"].strip()
+
+
+def git_with_key(key_path, *git_args, timeout=60):
+    """Run git over SSH with exactly this key; never prompts."""
+    known_hosts = os.path.join(os.path.dirname(key_path), "known_hosts")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=" ".join([
+        "ssh", "-F", "/dev/null", "-i", shlex.quote(key_path), "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", shlex.quote(f"UserKnownHostsFile={known_hosts}"),
+    ]))
+    try:
+        return subprocess.run(["git", *git_args], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(git_args, 124, "", f"timed out after {timeout}s")
+
+
+def prepare_private_apps(url, cookies, org_id, app_configs):
+    """Make sure every "private" app has its deploy key and check the access.
+
+    Returns {app name: {repo, branch, key_path, ssh_key_id, error}}. `error` is
+    None when the repository is readable, else the message for the operator; it
+    is also left in <app>.pending, which install.sh repeats in its summary.
+    One app without access never stops the others.
+    """
+    result = {}
+    keys_dir = None
+    for cfg in app_configs:
+        if not cfg.get("private"):
+            continue
+        name = cfg["name"]
+        app = {"repo": cfg.get("repo"), "branch": cfg.get("branch", "main"),
+               "key_path": None, "ssh_key_id": None, "error": None}
+        result[name] = app
+        parsed = parse_github_repo(cfg.get("repo"))
+        if not parsed:
+            app["error"] = f"{name} skipped: \"private\" needs a GitHub repository URL, got {cfg.get('repo')!r}."
+            print(app["error"])
+            continue
+        owner, repo = parsed
+        app["repo"] = f"git@github.com:{owner}/{repo}.git"
+        settings = f"https://github.com/{owner}/{repo}/settings/keys/new"
+        pending = None
+        try:
+            keys_dir = keys_dir or deploy_keys_dir()
+            slug = app_slug(name)
+            key_path = app["key_path"] = os.path.join(keys_dir, slug)
+            pending = key_path + ".pending"
+            app["ssh_key_id"], public_key = ensure_deploy_key(
+                url, cookies, org_id, f"deploy-key-{slug}", key_path)
+            with open(key_path + ".pub", "w", newline="\n") as f:
+                f.write(f"# Read-only deploy key of this host for {owner}/{repo} ({name}).\n"
+                        f"# Add the line below at {settings}\n"
+                        "# and leave \"Allow write access\" off.\n"
+                        f"{public_key}\n")
+            print(f"Deploy key for {name} (public half, also in {key_path}.pub):")
+            print(f"  {public_key}")
+            print(f"  belongs at {settings}")
+            check = git_with_key(key_path, "ls-remote", "--exit-code", app["repo"],
+                                 f"refs/heads/{app['branch']}")
+            if check.returncode == 2:
+                app["error"] = f"{name} skipped: {owner}/{repo} has no branch '{app['branch']}'."
+            elif check.returncode != 0:
+                lines = [line.strip() for line in check.stderr.splitlines()]
+                why = next((line for line in lines if line.startswith(("ERROR:", "git@", "ssh:"))),
+                           lines[-1] if lines else f"git exit {check.returncode}")
+                app["error"] = (
+                    f"{name} skipped: this host cannot read the private repository {owner}/{repo} yet. "
+                    f"Add the public key from {key_path}.pub at {settings} "
+                    f"(\"Allow write access\" off), then re-run the installer with --update. "
+                    f"A copy that is already deployed is left alone. [{why}]")
+        except Exception as e:
+            app["error"] = f"{name} skipped: could not prepare its deploy key ({e})."
+        print(app["error"] or f"Access to the private repository {owner}/{repo}: OK")
+        if pending:
+            try:
+                if app["error"]:
+                    with open(pending, "w") as f:
+                        f.write(app["error"] + "\n")
+                elif os.path.exists(pending):
+                    os.unlink(pending)
+            except OSError as e:
+                print(f"Warning: could not update {pending}: {e}")
+    return result
+
+
+def checkout_private_app(app, dest):
+    """Clone a private app's repository to `dest`, or update it in place."""
+    if os.path.isdir(os.path.join(dest, ".git")):
+        steps = [["-C", dest, "remote", "set-url", "origin", app["repo"]],
+                 ["-C", dest, "fetch", "--depth", "1", "origin", app["branch"]],
+                 ["-C", dest, "reset", "--hard", "FETCH_HEAD"]]
+    else:
+        # Absent, or a partial dir left by an interrupted clone.
+        if os.path.exists(dest):
+            shutil.rmtree(dest)
+        steps = [["clone", "--depth", "1", "--branch", app["branch"], app["repo"], dest]]
+    for step in steps:
+        done = git_with_key(app["key_path"], *step, timeout=600)
+        if done.returncode != 0:
+            print(f"Warning: could not check out {app['repo']} to {dest}: {done.stderr.strip()[-300:]}")
+            return False
+    print(f"Checked out {app['repo']} ({app['branch']}) to {dest}")
+    return True
+
+
+def find_existing_compose(url, cookies, cfg, composes):
+    """The deployed compose that belongs to a config entry, or None.
+
+    By name; then by a name the entry had before ("formerly"); then by domain:
+    the compose that already serves one of the app's hosts. Without the last
+    two, a renamed entry would be deployed a second time next to itself, with
+    two routers for one host.
+    """
+    match = next((c for c in composes if c["name"] == cfg["name"]), None)
+    if match:
+        return match
+    former = {app_slug(n) for n in cfg.get("formerly", [])}
+    match = next((c for c in composes if app_slug(c["name"]) in former), None)
+    if match:
+        return match
+    hosts = {e["domain"] for e in cfg.get("exposures", [])} | {cfg.get("domain")}
+    for c in composes:
+        if "hosts" not in c:
+            c["hosts"] = {d.get("host") for d in get_compose_domains(url, cookies, c["composeId"])}
+        if (c["hosts"] & hosts) - {None}:
+            return c
+    return None
+
+
+def delete_all_services(url, cookies, env_id, keep=()):
+    """Delete all services (apps and compose) in the environment using environment.one.
+
+    Composes named in `keep` stay: apps that cannot be deployed again right now.
+    """
     trpc_url_one = f"{url}/api/trpc/environment.one?batch=1&input=%7B%220%22%3A%7B%22json%22%3A%7B%22environmentId%22%3A%22{env_id}%22%7D%7D%7D"
     try:
         resp = request_with_retry("GET", trpc_url_one, cookies=cookies)
@@ -339,6 +565,9 @@ def delete_all_services(url, cookies, env_id):
         # Delete Compose Applications
         composes = env_data.get("compose", [])
         for comp in composes:
+            if comp["name"] in keep:
+                print(f"Keeping compose app: {comp['name']} (cannot be redeployed right now).")
+                continue
             print(f"Deleting compose app: {comp['name']}...")
             trpc_url_del = f"{url}/api/trpc/compose.delete?batch=1"
             request_with_retry(
@@ -562,7 +791,7 @@ def create_compose(url, cookies, project_id, environment_id, name, server_id):
         return None
 
 
-def get_all_compose_ids(url, cookies, environment_id):
+def get_all_compose_ids(url, cookies, environment_id, strict=False):
     """Fetch all compose apps for a given environment.
 
     NOTE: `compose.all` does NOT exist on this Dokploy build — it 404s ("No
@@ -581,6 +810,8 @@ def get_all_compose_ids(url, cookies, environment_id):
         return [{"name": c["name"], "composeId": c["composeId"]}
                 for c in env.get("compose", [])]
     except Exception as e:
+        if strict:
+            raise
         print(f"Error fetching compose apps: {e}")
         return []
 
@@ -859,7 +1090,7 @@ def deploy_compose(url, cookies, compose_id):
         print(f"Error deploying compose: {e}")
 
 
-def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None):
+def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None, app_configs=()):
     """
     Post-deploy security hardening:
     - UFW: allow only 22/80/443; deploy DOCKER-USER chain to block direct port access
@@ -875,31 +1106,8 @@ def harden_server(ip_address, ssh_user, ssh_private_path=None, ssh_password=None
     # (default-route iface); overridable via WAN_IFACE for laptop/remote runs.
     wan_iface = os.environ.get("WAN_IFACE", "eth0")
 
-    after_rules = f"""#
-# rules.input-after
-#
-*filter
-:ufw-after-input - [0:0]
-:ufw-after-output - [0:0]
-:ufw-after-forward - [0:0]
-
--A ufw-after-input -p udp --dport 137 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 138 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 139 -j ufw-skip-to-policy-input
--A ufw-after-input -p tcp --dport 445 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 67 -j ufw-skip-to-policy-input
--A ufw-after-input -p udp --dport 68 -j ufw-skip-to-policy-input
--A ufw-after-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
-
-# DOCKER-USER: block all direct external port access; force traffic through Traefik on 80/443.
-:DOCKER-USER - [0:0]
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i {wan_iface} -p tcp --dport 80 -j RETURN
--A DOCKER-USER -i {wan_iface} -p tcp --dport 443 -j RETURN
--A DOCKER-USER -i {wan_iface} -j DROP
-
-COMMIT
-"""
+    after_rules, _ = merge_after_rules("", docker_user_lines(
+        wan_iface, host_ports(app_configs), parse_cidrs(os.environ.get("LAB_CIDRS"))))
 
     fail2ban_jail = """[sshd]
 enabled  = true
@@ -921,7 +1129,7 @@ findtime = 600
         "ufw allow 80/tcp",
         "ufw allow 443/tcp",
         # Write DOCKER-USER after.rules
-        f"cat > /etc/ufw/after.rules << 'AFTEREOF'\n{after_rules}\nAFTEREOF",
+        f"cat > /etc/ufw/after.rules << 'AFTEREOF'\n{after_rules}AFTEREOF",
         "ufw --force enable",
         # Write fail2ban jail
         f"cat > /etc/fail2ban/jail.local << 'JAILEOF'\n{fail2ban_jail}\nJAILEOF",
@@ -1236,10 +1444,29 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no-purge",
         action="store_true",
-        help="Do NOT delete existing env services before deploying. Use on the 2nd+ "
-             "tier wave (e.g. --tier heavy) so it ADDS to the already-deployed earlier "
-             "tier instead of wiping it. Without this, a tier deploy clean-slates the "
-             "whole environment first, which would destroy a previously-deployed tier.",
+        help="No effect: nothing is deleted unless --wipe or --clean is given. Kept so "
+             "that older commands still run.",
+    )
+    parser.add_argument(
+        "--wipe",
+        action="store_true",
+        help="Before deploying, delete every compose (with its volumes) and application in "
+             "the target project. Give it on the first tier wave only.",
+    )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Update a running host in place: delete nothing, and redeploy each app into "
+             "the compose it already has, in any project.",
+    )
+    parser.add_argument(
+        "--keys-only",
+        action="store_true",
+        help="Only create the deploy keys of the private apps and check their access; deploy nothing.",
+    )
+    parser.add_argument(
+        "--checkout", metavar="APP=DIR",
+        help="With --keys-only: also clone (or update) this private app's repository to DIR.",
     )
     parser.add_argument("--ssh-user", default="adminuser", help="SSH Username (default: adminuser)")
     parser.add_argument("--ssh-password", help="SSH Password (optional, for initial setup)")
@@ -1247,6 +1474,11 @@ if __name__ == "__main__":
     parser.add_argument("--local-server", action="store_true", help="Deploy on the Dokploy host itself (serverId=null); skip remote server registration/SSH setup.")
 
     args = parser.parse_args()
+    if args.update and args.clean:
+        parser.error("--update keeps everything, --clean deletes everything: use one of them.")
+    if args.wipe and (args.update or args.no_purge or args.app):
+        parser.error("--wipe deletes every app in the project: it cannot be combined with "
+                     "--update, --no-purge or --app.")
     url = args.url.rstrip("/")
     ip_address = args.ip or url.split("//")[-1].split(":")[0]
     root_domain = args.domain
@@ -1308,7 +1540,7 @@ if __name__ == "__main__":
                 subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(target_path)], check=True)
                 subprocess.run(["sudo", "cp", local_path, target_path], check=True)
                 subprocess.run(["sudo", "chown", "root:root", target_path], check=True)
-                subprocess.run(["sudo", "chmod", "644", target_path], check=True)
+                subprocess.run(["sudo", "chmod", "600", target_path], check=True)
             else:
                 # Ensure remote directory exists
                 remote_dir = os.path.dirname(target_path)
@@ -1367,6 +1599,20 @@ if __name__ == "__main__":
         except (IndexError, KeyError, TypeError):
             print(f"Error fetching Organization ID. Response: {org_data}")
             sys.exit(1)
+
+        # Private repositories: deploy keys + access check. Before anything is
+        # deleted, so an app this host cannot clone again is never purged.
+        private_apps = prepare_private_apps(url, cookies, org_id, app_configs)
+        if args.keys_only:
+            if args.checkout:
+                app_name, _, dest = args.checkout.partition("=")
+                app = private_apps.get(app_name)
+                if not app or not dest:
+                    print(f"Error: --checkout needs <private app name>=<directory>, got '{args.checkout}'.")
+                    sys.exit(1)
+                if not app["error"]:
+                    checkout_private_app(app, dest)
+            sys.exit(0)
 
         # Server Management
         server_id = None
@@ -1471,6 +1717,12 @@ if __name__ == "__main__":
         project_id = None
         env_id = None
 
+        if args.update and (not all_projects or any(not eids for _, eids, _ in all_projects)):
+            # An incomplete list would make deployed apps look new and deploy them twice.
+            print("Error: --update could not list the Dokploy projects and environments. Nothing was changed. "
+                  "If no app was ever deployed on this host, run without --update.")
+            sys.exit(1)
+
         if args.clean and all_projects:
             print(
                 f"Clean mode: Found {len(all_projects)} total projects. Deleting ALL to ensure fresh state..."
@@ -1542,14 +1794,21 @@ if __name__ == "__main__":
             print(f"CRITICAL: Failed to establish project/environment context. project_id={project_id}, env_id={env_id}")
             sys.exit(1)
 
-        if not args.app and not args.no_purge:
-            print("Cleaning up existing deployments...")
-            delete_all_services(url, cookies, env_id)
-        elif args.no_purge:
-            print("--no-purge: keeping existing env services (adding this tier on top).")
+        if args.wipe:
+            print("--wipe: deleting the existing deployments with their volumes...")
+            delete_all_services(url, cookies, env_id,
+                                keep=[n for n, a in private_apps.items() if a["error"]])
 
         # Fetch existing apps in the environment
-        existing_apps = get_all_compose_ids(url, cookies, env_id)
+        if args.update:
+            try:
+                existing_apps = [c for _, eids, _ in all_projects for eid in eids
+                                 for c in get_all_compose_ids(url, cookies, eid, strict=True)]
+            except Exception as e:
+                print(f"Error: --update could not list the deployed apps ({e}). Nothing was changed.")
+                sys.exit(1)
+        else:
+            existing_apps = get_all_compose_ids(url, cookies, env_id)
         
         for cfg_raw in app_configs:
             cfg = replace_domain(cfg_raw)
@@ -1564,24 +1823,33 @@ if __name__ == "__main__":
                 print(f"Skipping {cfg['name']} (tier '{_apptier}', deploying '{args.tier}').")
                 continue
 
-            # Gracefully skip apps whose repo is a private SSH URL the box can't
-            # clone without a GitHub deploy key (e.g. Script Builder). Creating
-            # them just yields a red deploy error. Set ALLOW_SSH_REPOS=1 (after
-            # registering a deploy key / making the repo public) to include them.
+            # Private repository: deploy only when its deploy key can read it.
+            private_app = private_apps.get(cfg["name"])
+            if private_app and private_app["error"]:
+                print(private_app["error"])
+                continue
+
+            # An SSH URL without "private": true is cloned with the box's own
+            # key (e.g. Script Builder). Without that key on GitHub it just
+            # yields a red deploy error, so it is skipped unless
+            # ALLOW_SSH_REPOS=1 says the key is registered.
             _repo = cfg.get("repo", "") or ""
-            if (_repo.startswith("git@") or _repo.startswith("ssh://")) \
+            if not private_app and (_repo.startswith("git@") or _repo.startswith("ssh://")) \
                     and os.environ.get("ALLOW_SSH_REPOS", "") not in ("1", "true", "yes"):
-                print(f"Skipping {cfg['name']}: private SSH repo ({_repo}) — no deploy key "
-                      f"on this host. Make the repo public or add a deploy key + set "
-                      f"ALLOW_SSH_REPOS=1 to include it.")
+                print(f"Skipping {cfg['name']}: SSH repo URL ({_repo}). Mark the entry "
+                      f"\"private\": true to give it its own deploy key, or set "
+                      f"ALLOW_SSH_REPOS=1 to clone it with this host's own SSH key.")
                 continue
 
             # Check if exists
-            target_app = next((a for a in existing_apps if a["name"] == cfg["name"]), None)
-            
+            if args.update:
+                target_app = find_existing_compose(url, cookies, cfg, existing_apps)
+            else:
+                target_app = next((a for a in existing_apps if a["name"] == cfg["name"]), None)
+
             if target_app:
                 cid = target_app["composeId"]
-                print(f"Using existing compose application: {cfg['name']} ({cid})")
+                print(f"Using existing compose application: {target_app['name']} ({cid}) for {cfg['name']}")
             else:
                 cid = create_compose(
                     url, cookies, project_id, env_id, cfg["name"], server_id
@@ -1595,6 +1863,9 @@ if __name__ == "__main__":
                         f"Detected HTTPS URL for {cfg['name']}, skipping SSH key attachment."
                     )
                     ssh_key_to_use = None
+                if private_app:
+                    repo_url = private_app["repo"]
+                    ssh_key_to_use = private_app["ssh_key_id"]
 
                 # Resolve .env file early to combine with git update. Prefers
                 # the explicit "envFile" config key; falls back to name detection.
@@ -1728,6 +1999,7 @@ if __name__ == "__main__":
                 ssh_user=args.ssh_user,
                 ssh_private_path=ssh_private_path if not args.ssh_password else None,
                 ssh_password=args.ssh_password,
+                app_configs=app_configs,
             )
 
         print("\n" + "=" * 60 + "\nDOKPLOY COMPOSE AUTOMATION COMPLETE!\n" + "=" * 60)

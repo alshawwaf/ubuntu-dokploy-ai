@@ -1,6 +1,6 @@
 # Operations & Troubleshooting
 
-Day-2 runbook for a deployed stack. For install/setup see the [README](../README.md).
+This page is for solving problems on a server where the suite already runs. To install it, see the [README](../README.md). Commands that start with `docker` need `sudo`, unless you are root.
 
 ## Contents
 
@@ -13,7 +13,10 @@ Day-2 runbook for a deployed stack. For install/setup see the [README](../README
 - [Intermittent 404s / apps flapping between 200 and 404](#intermittent-404s--apps-flapping-between-200-and-404)
 - [SSH session died mid-install ("message authentication code incorrect")](#ssh-session-died-mid-install-message-authentication-code-incorrect)
 - [Whole board unreachable (every host 404/000, apps deployed fine)](#whole-board-unreachable-every-host-404000-apps-deployed-fine)
+- [Swarm certificate expired (Dokploy does not start)](#swarm-certificate-expired-dokploy-does-not-start)
+- [An app port besides 80/443 is not reachable](#an-app-port-besides-80443-is-not-reachable)
 - [Core apps missing after install (only the agentic apps present)](#core-apps-missing-after-install-only-the-agentic-apps-present)
+- [Private app skipped (deploy key missing)](#private-app-skipped-deploy-key-missing)
 - [Open WebUI can't reach Ollama](#open-webui-cant-reach-ollama)
 - [AI Guardrails settings database](#ai-guardrails-settings-database)
 - [AI Guardrails can't reach Ollama](#ai-guardrails-cant-reach-ollama)
@@ -71,21 +74,21 @@ sudo docker network rm <offending_net>
 sudo docker network prune -f
 ```
 
-Then redeploy the affected stack (or re-run the installer) so it recreates its network from the `10.x` pool.
+Then redeploy the affected stack (or re-run the installer with `--update`) so it recreates its network from the `10.x` pool.
 
 ## Ollama model management
 
 Which models are pulled (and set as the Open WebUI default) is controlled by the agentic env file, not hardcoded. See `OLLAMA_MODELS` and `OPEN_WEBUI_DEFAULT_MODELS` in [`automation/envs/.env_agentic.example`](../automation/envs/.env_agentic.example). Shipped default:
 
-```
-OLLAMA_MODELS=gemma4:e2b,qwen3.5:9b,richardyoung/mythos-9b-unhinged-abliterated:latest,huihui_ai/deepseek-r1-abliterated:8b,qwen3-embedding:0.6b
+```env
+OLLAMA_MODELS=gemma4:e2b,qwen3.5:4b,nomic-embed-text
 OPEN_WEBUI_DEFAULT_MODELS=gemma4:e2b
 OLLAMA_MAX_LOADED_MODELS=2
 ```
 
-The pull is performed by the `ollama-pull-models-cpu` (or `gpu`) service in the [`cp-agentic-mcp-playground`](https://github.com/alshawwaf/cp-agentic-mcp-playground) compose. Set the variables to a comma-separated list to pull more.
+The pull is performed by the `ollama-pull-models-cpu` (or `gpu`) service in the [`cp-agentic-mcp-playground`](https://github.com/alshawwaf/cp-agentic-mcp-playground) compose. To change the list for good, edit the `.example` file in your own copy of this repository: see [Configuration](configuration.md#ai-models). The installer writes `.env_agentic` again on every run.
 
-**The install never waits for weights.** Model downloads are *triggered* during the deploy and continue in the background after the installer reports complete — the chat/agent apps are reachable immediately and start answering prompts once their model lands (10–20 min for the shipped set, bandwidth-depending). Watch progress with `docker logs -f ollama-pull-models-cpu`; a model appears in `ollama list` when it's ready. Uninstalling with `--keep-models` preserves the weight volume, so the next install's pull is a no-op.
+**The install never waits for weights.** Model downloads are *triggered* during the deploy and continue in the background after the installer reports complete — the chat/agent apps are reachable immediately and start answering prompts once their model lands. Watch progress with `docker logs -f ollama-pull-models-cpu`; a model appears in `ollama list` when it's ready. Uninstalling with `--keep-models` preserves the weight volume, so the next install's pull is a no-op.
 
 ```bash
 docker exec ollama-cpu ollama list          # list models
@@ -125,7 +128,7 @@ docker compose -p cp-agentic-mcp-playground-<suffix> --profile cpu up -d --no-de
 
 ## Traefik domain labels (404s)
 
-The agentic compose uses `{{DOMAIN}}` placeholders in Traefik labels, substituted at deploy time by the automation. If a router rule is literally `Host('chat.{{DOMAIN}}')` and Traefik returns 404, the compose was recreated from the raw file (e.g. after a `git pull`) without substitution:
+The current agentic compose reads the domain from `${DOMAIN}` in its `.env` file. Older copies had `{{DOMAIN}}` placeholders in the Traefik labels. If a router rule is literally `Host('chat.{{DOMAIN}}')` and Traefik returns 404, the compose was recreated from the raw file (e.g. after a `git pull`) without substitution:
 
 ```bash
 sed -i 's/{{DOMAIN}}/<YOUR_DOMAIN>/g' \
@@ -149,7 +152,7 @@ PG=$(docker ps -qf name=dokploy-postgres | head -1)
 docker exec "$PG" psql -U dokploy -d dokploy -tAc "select host,count(*) from domain group by host having count(*)>1"
 ```
 
-Root cause was Dokploy's non-idempotent `domain.create` (each deploy added another domain row per host). Fixed in the automation by `sync_domains()`, which deletes then recreates exactly the configured set every deploy — so it also self-heals any duplicates. Re-running the installer (or a single `--app "<name>"` redeploy) converges the host back to one router set.
+Root cause was Dokploy's non-idempotent `domain.create` (each deploy added another domain row per host). Fixed in the automation by `sync_domains()`, which deletes then recreates exactly the configured set every deploy — so it also self-heals any duplicates. Re-running the installer with `--update` (or a single `--app "<name>"` redeploy) converges the host back to one router set.
 
 ## SSH session died mid-install ("message authentication code incorrect")
 
@@ -180,15 +183,86 @@ If every app deploys green but **no** host serves (local probe `curl -H "Host: h
 docker ps -a --format '{{.Names}}' | grep dokploy-traefik || echo MISSING
 ```
 
-An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, re-run the installer or create the container manually with the official shape (see `install.sh`, Dokploy platform step).
+An interrupted install can die after the `dokploy` service is created but before its Traefik container — and a resumed install used to skip the whole Dokploy step ("already installed"), leaving nothing listening on 80/443. The installer now self-heals this (the Dokploy step verifies/creates `dokploy-traefik`); on an older checkout, run the installer again with `--update`.
+
+## Swarm certificate expired (Dokploy does not start)
+
+**Symptom.** After the host was off for some weeks, the Dokploy services do not start. `journalctl -u docker` shows `x509: certificate has expired or is not yet valid`, and containers fail with `invalid cluster node while attaching to network`.
+
+**Cause.** Dokploy runs on a one-node Docker swarm. The certificate of the node is valid for 90 days by default, and Docker renews it only while the node runs.
+
+**Prevention (built in).** Every install and `--update` runs `docker swarm update --cert-expiry 87600h` (10 years). This applies to the **next** certificate. The current one keeps its date until the node renews it, in the second half of its validity, so on a new host the 90-day limit still counts until that first renewal. Check the date:
+
+```bash
+sudo openssl x509 -noout -dates -in /var/lib/docker/swarm/certificates/swarm-node.crt
+```
+
+To get a new certificate at once, run `docker swarm ca --rotate --cert-expiry 87600h`. It also replaces the swarm's root certificate, so use it on a one-node swarm that works, not on one that has expired.
+
+**Recover.** The node can renew its certificate only when the clock is inside the validity of the old one, so the clock is set back for a few minutes. Use a console: SSH and TLS connections can fail while the clock is wrong.
+
+1. Note the dates printed by the command above. Choose a time shortly before `notAfter`, for example one day: there Docker renews the certificate soon after it starts.
+2. Stop time sync and Docker, then back up the swarm state (it contains keys, so keep the copy private):
+
+   ```bash
+   sudo timedatectl set-ntp false
+   sudo systemctl stop docker.socket docker
+   sudo cp -a /var/lib/docker/swarm /root/swarm-backup
+   ```
+
+   On a virtual machine, also turn off the hypervisor's time sync for the guest.
+3. Set the clock and start Docker:
+
+   ```bash
+   sudo date -s "<time shortly before notAfter>"
+   sudo systemctl start docker
+   sudo docker swarm update --cert-expiry 87600h
+   ```
+
+4. Repeat the `openssl` command until `notAfter` is about ten years ahead. This can take a few minutes. If it does not change, restart Docker once.
+5. Stop Docker, restore the clock, and start Docker again:
+
+   ```bash
+   sudo systemctl stop docker.socket docker
+   sudo timedatectl set-ntp true
+   timedatectl            # wait for the correct time and "synchronized: yes"
+   sudo systemctl start docker
+   sudo docker service ls
+   ```
+
+If the host cannot reach a time server, set the clock with `date -s` before you start Docker. Delete the backup when everything runs.
+
+## An app port besides 80/443 is not reachable
+
+Ports such as syslog `5514` of Drawbridge are closed until a network is allowed ([Security](security.md#app-ports-for-the-lab-network)). `ufw allow 5514` does not help: Docker forwards the packets before those rules apply. See what is open:
+
+```bash
+sudo iptables -L DOCKER-USER -n -v
+docker ps --format '{{.Names}}: {{.Ports}}' | grep 5514
+```
+
+Each allowed network has one `ctorigdstport 5514` line per protocol above the `DROP` line. If they are missing, run `sudo bash /opt/ubuntu-dokploy-ai/install.sh --firewall-only --lab-cidrs <network>` and put the value in `answers.env`. If the counters of the `DROP` line rise instead, the sender's address is not in the networks you listed.
 
 ## Core apps missing after install (only the agentic apps present)
 
-If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the 8 core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: the heavy wave now runs with `--no-purge` (adds to the core deployment instead of wiping it) and the final verify covers `--tier all`. If you see it on an older checkout, `git pull` and re-run `install.sh` — or deploy the heavy tier manually with `--no-purge`:
+If a full install finishes "complete" but only the heavy/agentic apps (AI Guardrails, CP Agentic, OpenClaw) exist and the core apps are gone, the second (heavy) deploy wave clean-slated the environment and wiped the core tier. Fixed: nothing is deleted without `--wipe` or `--clean`, the heavy wave gets neither, and the final verify covers `--tier all`. If you see it on an older copy, update the copy and [run the installer with `--update`](update-and-reinstall.md#update-a-running-host).
+
+## Private app skipped (deploy key missing)
+
+The run summary says `<app> skipped: this host cannot read the private repository …`. Each `"private": true` app has its own read-only deploy key; print the public half, add it on the GitHub page named in the file, and run the installer again with `--update` ([all steps](private-repositories.md)):
 
 ```bash
-python3 automation/dokploy_automate.py <common args> --tier heavy --no-purge
+sudo cat /etc/dokploy-ai/deploy-keys/<app>.pub
 ```
+
+Test a key by hand (the last part of the message is GitHub's own answer):
+
+```bash
+sudo GIT_SSH_COMMAND="ssh -i /etc/dokploy-ai/deploy-keys/<app> -o IdentitiesOnly=yes" \
+  git ls-remote git@github.com:<owner>/<repo>.git HEAD
+```
+
+`Permission denied (publickey)` means the key is on no repository; `Repository not found` means it is on a different one. If GitHub answers "Key is already in use", the key was added to another repository: remove it there. The same key is the SSH key `deploy-key-<app>` in Dokploy; do not delete one without the other.
 
 ## Open WebUI can't reach Ollama
 
@@ -266,3 +340,5 @@ The container must also join `dokploy-network` so Traefik can reach it:
 ```bash
 docker network connect dokploy-network <container_name>
 ```
+
+[Back to the README](../README.md)

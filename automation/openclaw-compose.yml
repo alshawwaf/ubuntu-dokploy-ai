@@ -11,11 +11,19 @@ services:
     # public browser origins that are explicitly allow-listed, and there is no env/flag for
     # it — only the config file — so patch it on every start (idempotent; survives redeploys
     # and self-heals a wiped config volume). config patch --stdin creates the file if absent.
+    #
+    # The same patch sets gateway.trustedProxies to Traefik's address. Without it the
+    # gateway does not believe the forwarded client headers and answers 403 behind
+    # Traefik (seen with OpenClaw 2026.12.25). The address is looked up at start, so
+    # restart this container if Traefik is recreated with another address. When the
+    # lookup finds nothing, the setting is left as it is.
     command:
       - sh
       - -c
       - |
-        printf '%s' '{"gateway":{"controlUi":{"allowedOrigins":["https://claw.{{DOMAIN}}","https://hub.{{DOMAIN}}"]}}}' \
+        TP=$$(getent hosts dokploy-traefik | awk '{print $$1}' | head -n 1)
+        if [ -n "$$TP" ]; then PROXIES=",\"trustedProxies\":[\"$$TP\"]"; else PROXIES=""; fi
+        printf '{"gateway":{"controlUi":{"allowedOrigins":["https://claw.{{DOMAIN}}","https://hub.{{DOMAIN}}"]}%s}}' "$$PROXIES" \
           | node dist/index.js config patch --stdin || true
         exec node dist/index.js gateway --port 18789 --bind lan --auth token --allow-unconfigured
     environment:
