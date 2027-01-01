@@ -1,34 +1,36 @@
-# Dokploy override for Drawbridge (Datacenter Simulator): app service only.
-# The repo's own compose bundles a Caddy on 80/443 (and 9440 for Nutanix),
-# which would collide with Traefik here — Traefik terminates TLS via the
-# Dokploy domain entry instead. Secrets come from the rendered .env.
+# Drawbridge (Datacenter Simulator) under Dokploy: the app service of the repository's
+# docker-compose.dokploy.yml, plus the two published ports of the SIEM receiver, so
+# that a gateway's Log Exporter can reach it. The repository's file publishes no port.
+# dokploy_config.json names this file as "localCompose", so it reaches Dokploy as a raw
+# compose source: there is no clone, hence the published image and no build.
 #
-# Known limitations vs the standalone deployment:
-# - Syslog 5514 (Check Point Log Exporter target) is published below, but the
-#   host firewall (DOCKER-USER chain) blocks non-80/443 by default. The port is
-#   in "host_ports" of dokploy_config.json: set LAB_CIDRS to open it for your lab.
-# - Nutanix Prism (CloudGuard hardcodes :9440 TLS) is not routed; needs a
-#   dedicated Traefik entrypoint or a direct publish + firewall allowance.
+# - Traefik routes the Dokploy domain to port 8000. Secrets come from the rendered .env.
+# - Syslog 5514 (udp and tcp) is not HTTP, so it bypasses Traefik and is published
+#   straight from the app. The host firewall (DOCKER-USER chain) lets nobody reach it
+#   by default. The port is in "host_ports" of dokploy_config.json: set LAB_CIDRS to
+#   open it for your lab networks.
+# - Nutanix Prism (CloudGuard hardcodes :9440 TLS) is not routed.
+# - The volume keeps the name of the repository's file, so an existing install
+#   keeps its data.
 services:
   drawbridge:
-    build: .
+    image: ghcr.io/alshawwaf/drawbridge:latest
+    pull_policy: always
     environment:
       - DCSIM_BASE_URL=${DCSIM_BASE_URL}
-      - DCSIM_SESSION_SECRET=${DCSIM_SESSION_SECRET}
-      - DCSIM_ENCRYPTION_KEY=${DCSIM_ENCRYPTION_KEY}
       - DCSIM_ADMIN_USERNAME=${DCSIM_ADMIN_USERNAME:-admin}
       - DCSIM_ADMIN_PASSWORD=${DCSIM_ADMIN_PASSWORD}
+      - DCSIM_SESSION_SECRET=${DCSIM_SESSION_SECRET}
+      - DCSIM_ENCRYPTION_KEY=${DCSIM_ENCRYPTION_KEY}
       - DCSIM_DATABASE_URL=sqlite:////data/dcsim.db
       # SIEM receiver port (Log Exporter target). 0 disables the listener.
       - DCSIM_SYSLOG_PORT=${DCSIM_SYSLOG_PORT:-5514}
     ports:
-      # Raw syslog/CEF/LEEF isn't HTTP, so it bypasses Traefik and is published
-      # straight from the app (see firewall note above).
       - "${DCSIM_SYSLOG_PORT:-5514}:${DCSIM_SYSLOG_PORT:-5514}/udp"
       - "${DCSIM_SYSLOG_PORT:-5514}:${DCSIM_SYSLOG_PORT:-5514}/tcp"
     volumes:
-      - dcsim-data:/data
+      - drawbridge-data:/data
     restart: unless-stopped
 
 volumes:
-  dcsim-data:
+  drawbridge-data:

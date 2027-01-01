@@ -92,8 +92,8 @@
       {"port": 5514, "proto": "udp"},
       {"port": 5514, "proto": "tcp"}
     ],
-    "envFile": "drawbridge",
-    "composePath": "./docker-compose.dokploy.yml"
+    "localCompose": "automation/drawbridge-compose.yml",
+    "envFile": "drawbridge"
   },
   {
     "name": "Dev Hub",

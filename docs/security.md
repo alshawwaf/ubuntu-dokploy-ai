@@ -53,6 +53,8 @@ Some apps need a port that cannot go through Traefik because it does not carry w
 |---|---|---|
 | Drawbridge | `5514`, UDP and TCP | Receives syslog messages, for example from Check Point Log Exporter |
 
+The installer gives Drawbridge its own compose file, [`drawbridge-compose.yml`](../automation/drawbridge-compose.yml), which publishes these two ports. The file in the Drawbridge repository publishes none.
+
 These ports are closed until you name the networks that may use them. The summary of each run says which state they are in.
 
 1. Write the networks into your answers file, so that later runs keep the port open.
